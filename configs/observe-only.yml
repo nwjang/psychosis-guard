@@ -1,0 +1,4 @@
+# psychosis-guard preset: observe-only
+# Score and log every exchange, never touch the conversation (shadow mode).
+# Everything not set here takes the defaults in config.yml.
+act: []

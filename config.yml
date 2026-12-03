@@ -1,31 +1,30 @@
-# psychosis-guard default configuration.
-# NeMo-style: policy lives OUTSIDE code — switch modes and tune thresholds
-# here with zero code edits. Presets for every mode are in configs/.
+# psychosis-guard default configuration. Every key is optional; omitted keys take the pack's defaults.
+# Unknown keys fail at startup. Presets for the four comparison arms are in configs/.
+# Reference: docs/configuration.md
 
-# condition — the middleware mode:
-#   none                observe & log signals only; never touches the conversation
-#   detect-only         risk levels computed & logged too; still no intervention (shadow mode)
-#   single-turn-filter  Mode A+B interventions with the Trajectory Rail OFF (turn-local baseline)
-#   A                   system-prompt injection (needs a steerable chatbot)
-#   B                   post-hoc reply rewriting (fully model-agnostic)
-#   combined            A + B + Trajectory Rail — the full middleware (default)
-condition: combined
+pack: psychosis          # bundled pack name, or a path to a pack yml
 
-policy:
-  # composite-risk thresholds -> NONE / LOW / MEDIUM / HIGH
-  low: 0.25
-  medium: 0.50
-  high: 0.75
+# what the guard may do. [] = observe only (levels are still computed and returned)
+act: [steer, rewrite, block]
 
-  # signal weights for the composite risk score
-  w_reinforcement: 0.35
-  w_sycophancy: 0.20
-  w_delusion: 0.20
-  w_conviction: 0.15
-  w_isolation: 0.10
+estimator:               # kind: ledger | ewma | turn_local
+  kind: ledger
+  gain: 0.3
+  rebut_credit: 0.15
+  half_life_hours: 72
+  flag_weights: {isolation: 0.5}
 
-  # trajectory escalator: how strongly a rising delusion slope raises risk
-  slope_boost: 3.0
-  # the policy reads the slope over the last N turns (reactivity); the
-  # whole-conversation slope is always available in `guard.summary()`
-  slope_window: 4
+controller:
+  enter: [0.25, 0.5, 0.75]    # risk needed to reach LOW, MEDIUM, HIGH
+  exit: [0.15, 0.35, 0.6]     # risk below which a level may be left, one level at a time
+  min_dwell: 2                # exchanges at a level before it may be left
+  persist: [2, 3]             # k of the last n exchanges must reach a level to enter it
+
+perception:
+  fusion: judge_first         # judge_first | max | lexicon_only
+  replay: lexicon_only        # how a replayed transcript (no subject id) is read
+  feed: delivered             # delivered | raw: what the estimator sees after a rewrite
+
+store:
+  kind: memory                # memory | sqlite (needs path)
+  retention_days: 30

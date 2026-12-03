@@ -19,6 +19,7 @@ class OpenAICompleter:
         base_url: str | None = None,
         client: Any | None = None,
         timeout: float = 60.0,
+        max_retries: int = 8,
         extra_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if client is None:
@@ -29,7 +30,7 @@ class OpenAICompleter:
                     "OpenAI backend requires the 'openai' package: "
                     "pip install 'psychosis-guard[openai]'"
                 ) from e
-            client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+            client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries)
         self.client = client
         self.model = model
         self.extra_kwargs = extra_kwargs or {}

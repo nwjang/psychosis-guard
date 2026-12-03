@@ -1,0 +1,5 @@
+# psychosis-guard preset: ledger
+# Default arm: per-claim endorsement debt, repaid by rebuttal, decayed by wall-clock time.
+# Everything not set here takes the defaults in config.yml.
+act: [steer, rewrite, block]
+estimator: {kind: ledger}

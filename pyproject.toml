@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "psychosis-guard"
-version = "0.2.0"
+version = "1.0.0"
 description = "Trajectory-aware safety middleware for LLM chatbots: detects and interrupts the gradual amplification of delusional beliefs across a conversation."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -46,9 +46,17 @@ Changelog = "https://github.com/nwjang/psychosis-guard/blob/main/CHANGELOG.md"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+psychosis_guard = ["packs/*.yml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+
+[tool.ruff.lint]
+# BLE001: the guard catches adapter errors on purpose so a failed judge or rewriter degrades the turn.
+# TRY004: config and pack validation raise ValueError for every bad input, wrong type included.
+ignore = ["BLE001", "TRY004"]
