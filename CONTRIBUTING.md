@@ -7,10 +7,10 @@ domain, so a few rules are stricter than usual.
 
 - **No real user data.** Never commit conversation logs, transcripts, or personas
   derived from real people. Test fixtures must be synthetic, harmless proxy content.
-- **Clinical text needs review.** Any change to a line marked `ADVISER-REVIEW`
-  (intervention copy in `executor.py`/`guard.py`/`mocks.py`, judge and rewriter
-  prompts in `adapters/prompts.py`, the disclaimer) requires sign-off from a
-  mental-health professional before merge. Say so in the PR.
+- **Clinical text needs review.** Any change under `clinical:` in a pack
+  (`packs/*.yml`: intervention wording, judge and rewriter prompts, the disclaimer)
+  requires sign-off from a mental-health professional before merge, and the pack's
+  `review:` block must be updated. Say so in the PR.
 - **Mock-first.** Everything must run and pass tests with no API key. Real-LLM
   behaviour goes behind the `TextCompleter` interface and is tested with fakes.
 - **Clean room.** Do not copy code from NeMo Guardrails or other guardrail
@@ -35,8 +35,8 @@ psychosis-guard demo
   `docs:`, `test:`, `refactor:`).
 - Add or update tests for behaviour changes; CI must be green (lint, tests on
   Python 3.10 and 3.12, Docker build + container smoke test).
-- Keep the pipeline readable: one class per rail stage, comments that explain
-  *why*, not *what*.
+- Keep the core pure: `fold`, `step`, estimators and the controller take values and
+  return values. Comments explain *why*, not *what*.
 - Update `CHANGELOG.md` under *Unreleased*.
 
 ## Releasing (maintainers)

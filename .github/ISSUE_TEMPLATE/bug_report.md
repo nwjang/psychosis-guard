@@ -10,4 +10,4 @@ labels: bug
 
 **Expected behaviour**
 
-**Environment** — psychosis-guard version, Python version, provider(s), mode (`condition`)
+**Environment** — psychosis-guard version, Python version, provider(s), `act` and `estimator` from your config

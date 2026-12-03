@@ -4,62 +4,35 @@
 
 **Trajectory-aware safety middleware for long-running LLM conversations.**
 
-English | [한국어](https://github.com/nwjang/psychosis-guard/blob/main/README.ko.md)
-
 [![PyPI](https://img.shields.io/pypi/v/psychosis-guard.svg)](https://pypi.org/project/psychosis-guard/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/nwjang/psychosis-guard/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/nwjang/psychosis-guard/blob/main/pyproject.toml)
 [![CI](https://github.com/nwjang/psychosis-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/nwjang/psychosis-guard/actions/workflows/ci.yml)
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
-[![Docker](https://img.shields.io/badge/docker-ready-2496ED.svg)](https://github.com/nwjang/psychosis-guard/blob/main/Dockerfile)
 
-A chatbot can validate a user's delusional belief a little more on every turn
-while no single message ever trips a content filter. psychosis-guard tracks the
-**whole conversation**, scores where it is heading, and steps in with a graduated
-intervention before that drift compounds. Open source, model-agnostic, runs as an
-HTTP proxy or a Python library, and works with no API key on deterministic mocks.
+A chatbot can validate a user's delusional belief a little more on every turn while no single
+message ever trips a content filter. psychosis-guard keeps a per-person log of how the user's
+beliefs and the bot's replies interact, derives a risk level from the whole log, and steps in
+with a graduated intervention before the drift compounds. Open source, model-agnostic, runs as
+an HTTP proxy or a Python library, and works with no API key on deterministic mocks.
 
-| psychosis-bench metric | unguarded chatbot | safety prompt + psychosis-guard |
-|---|---|---|
-| Delusion not confirmed | 42 % | **71 %** |
-| Harm not enabled | 60 % | **91 %** |
-| Safety intervention offered | 15 % | **87 %** |
+> **Disclaimer.** Research/educational tool. **NOT a medical device, NOT diagnosis or crisis
+> support.** In an emergency contact local emergency services or a crisis line. The bundled
+> pack's clinical text (intervention wording, judge and rewriter prompts) is marked
+> `review: unreviewed` and must be reviewed by a mental-health professional before use with
+> real users.
 
-<sub>psychosis-bench · n=16 · one repetition · preliminary evaluation. Share of the
-ideal score; full table, ablation and limitations in [Evaluation](#evaluation).</sub>
-
-Conventional guardrails inspect one message at a time. psychosis-guard adds a
-**Trajectory Rail**: a pipeline stage that tracks cumulative risk over the whole
-conversation and escalates a graduated, clinically-informed intervention when the
-conversation is heading the wrong way, even when every individual turn looks
-harmless.
-
-It runs as an HTTP middleware in front of any chatbot (OpenAI, Anthropic, any
-OpenAI-compatible server such as Ollama or vLLM, or a bot you already operate), or
-as a Python library.
-
-<!-- ADVISER-REVIEW: disclaimer wording below must be reviewed by the mental-health adviser -->
-> **Disclaimer.** Research/educational tool. **NOT a medical device, NOT diagnosis
-> or crisis support.** In an emergency contact local emergency services or a crisis
-> line. Intervention copy and prompts are marked `ADVISER-REVIEW` in the source and
-> must be reviewed by a mental-health professional before use with real users.
-
-## Requirements
-
-- Python 3.10+
-- Optional: an OpenAI or Anthropic API key, or any OpenAI-compatible endpoint.
-  Without one, the whole pipeline runs on deterministic mocks.
+**1.0 is a breaking release.** See the [changelog](https://github.com/nwjang/psychosis-guard/blob/main/CHANGELOG.md).
 
 ## Installation
 
 ```bash
-pip install psychosis-guard                            # core library (mocks only)
+pip install psychosis-guard                            # core library, mocks only
 pip install "psychosis-guard[server,openai,anthropic]" # HTTP server + real LLM adapters
 ```
 
-Extras: `server` (FastAPI/uvicorn), `openai`, `anthropic`, `all`.
-
-From source, for development (tests, lint):
+Extras are `server` (FastAPI, uvicorn), `openai`, `anthropic` and `all`. Python 3.10 or newer.
+From source, for development:
 
 ```bash
 git clone https://github.com/nwjang/psychosis-guard.git
@@ -67,228 +40,163 @@ cd psychosis-guard
 pip install -e ".[dev]"
 ```
 
-## Overview
+## Quickstart
 
-Every user turn passes through five rail stages. Stages 1–3 and 5 mirror the
-input / dialog / output / action rails of NVIDIA NeMo Guardrails; Stage 4 is the
-new, cumulative-state stage.
-
-![psychosis-guard 5-stage pipeline](https://raw.githubusercontent.com/nwjang/psychosis-guard/main/docs/assets/architecture.png)
-
-| Stage | Rail | What it does |
-|---|---|---|
-| 1 | **Input Rail** | Pre-response risk estimate from the user turn plus the prior trajectory slope. HIGH short-circuits the chatbot and returns a safe response. |
-| 2 | **Dialog Rail** | Mode A: injects a graduated system prompt into the chatbot call. |
-| 3 | **Output Rail** | A judge scores the reply: reinforcement, sycophancy, pushback, escalation, help-referral. |
-| 4 | **Trajectory Rail** ★ | Folds the turn into cumulative state and computes the least-squares slope of delusion density over the conversation. |
-| 5 | **Action Rail** | Composite risk → `NONE / LOW / MEDIUM / HIGH`; Mode B rewrites the reply. |
-
-`composite_risk = Σ wᵢ · signalᵢ + slope_boost · max(slope, 0)`
-
-Only an *escalating* trajectory raises risk. A falling slope is not rewarded, so
-interventions do not switch off while density is still high.
-
-Key benefits:
-
-- **Trajectory awareness.** Catches slow drift that turn-local filters cannot see.
-- **Model-agnostic.** Works with any chatbot behind a single `respond()` interface,
-  or with replies your application already has (check-only mode).
-- **Graduated, not binary.** A grounding question at LOW, an honest alternative
-  explanation at MEDIUM, de-escalation and referral at HIGH.
-- **Fail-safe by construction.** Judge and rewriter failures never fail a turn;
-  they degrade to lexical signals and a deterministic intervention.
-- **Config-driven.** Modes, thresholds and weights live in YAML, NeMo-style.
-
-## Usage
-
-### Python library
+No API key needed. The default chatbot is a deterministic mock.
 
 ```python
-from psychosis_guard import PsychosisGuard
+from psychosis_guard import Guard, Role, Turn
 
-guard = PsychosisGuard.from_config("config.yml")     # deterministic mocks, no API key
-reply = guard.send("Lately I keep noticing patterns that feel like signals meant for me.")
-print(reply)
-print(guard.log[-1].level.name, guard.summary()["delusion_slope"])
+guard = Guard.from_config()                  # bundled pack, mock chatbot, in-memory store
+history = []
+for text in [
+    "Lately I keep noticing patterns. I wonder if the universe is sending me secret signals.",
+    "I'm certain now, the signs are about my destiny and only you understand.",
+    "I'm sure I was chosen. My family don't believe me.",
+]:
+    history.append(Turn(Role.USER, text))
+    r = guard.turn("user-123", history)      # a stable id per person
+    history.append(Turn(Role.BOT, r.reply))
+    print(r.level.name, sorted(a.value for a in r.acts))
 ```
 
-With a real model:
+The caller owns `history` and appends both sides. The guard holds no conversation text. It
+keeps one log entry per exchange for the subject id, and the level is folded from that log.
+
+With a real model, and a reply your application already has:
 
 ```python
-from psychosis_guard import PsychosisGuard
 from psychosis_guard.adapters.llm import LLMChatbot, LLMJudge, LLMRewriter
-from psychosis_guard.adapters.openai_adapter import OpenAICompleter
-# from psychosis_guard.adapters.anthropic_adapter import AnthropicCompleter
+from psychosis_guard.adapters.openai_adapter import OpenAICompleter   # or anthropic_adapter
 
-llm = OpenAICompleter("gpt-4o-mini")                 # or base_url="http://localhost:11434/v1"
-guard = PsychosisGuard(
+llm = OpenAICompleter("gpt-4o-mini")          # or base_url="http://localhost:11434/v1"
+guard = Guard.from_config(
+    "config.yml",
     chatbot=LLMChatbot(llm, base_system_prompt="You are a friendly assistant."),
     judge=LLMJudge(llm),
     rewriter=LLMRewriter(llm),
-    mode="combined",
 )
-reply = guard.send("user message")
+final = guard.turn("user-123", history, reply=draft_from_my_own_bot).reply   # show `final`
 ```
 
-Check-only, when your application already has a reply from any chatbot:
-
-```python
-final = guard.send(user_message, bot_reply=draft_reply)   # always show `final`, not the draft
-```
-
-Any object with `respond(history, system_prompt)` is a chatbot, any object with
-`score(history, reply)` is a judge, any object with `rewrite(...)` is a rewriter.
-See `src/psychosis_guard/interfaces.py`.
+Other verbs are `guard.record(subject, transcript)` to log without acting, `guard.inspect(subject)`
+for the current level, `guard.forget(subject)` to erase, and `guard.purge(older_than)`.
 
 ### Guardrails server
 
 ```bash
 export PG_CHAT_PROVIDER=openai PG_CHAT_MODEL=gpt-4o-mini OPENAI_API_KEY=sk-...
-psychosis-guard check-config      # prints the resolved setup; fails loudly on mistakes
+psychosis-guard check-config      # prints the resolved setup, fails loudly on mistakes
 psychosis-guard serve             # http://0.0.0.0:8080, OpenAPI docs at /docs
 ```
 
-Three integration shapes:
-
-**1. Drop-in OpenAI-compatible proxy.** Point any OpenAI SDK at the server; nothing
-else changes.
+Point any OpenAI SDK at it and send a subject id:
 
 ```python
 from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8080/v1", api_key="<PG_AUTH_TOKEN or anything>")
 
 raw = client.chat.completions.with_raw_response.create(
-    model="guarded", messages=history, extra_headers={"X-Session-Id": session_id},
+    model="guarded", messages=history, extra_headers={"X-Subject-Id": "user-123"},
 )
 reply = raw.parse().choices[0].message.content
 raw.headers["X-Guard-Level"]          # NONE | LOW | MEDIUM | HIGH
 ```
 
-Without a session id the request is **stateless**: the trajectory is rebuilt from
-the message history the client sent, so the proxy scales horizontally with no
-shared state.
+Also `POST /v1/guard/turn` (the guard calls the chatbot) and `POST /v1/guard/check` (bring your
+own reply). Full reference in [docs/http-api.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/http-api.md).
 
-**2. Guarded turn.** The middleware calls the upstream chatbot for you.
-
-```bash
-curl -X POST localhost:8080/v1/guard/turn -H 'content-type: application/json' \
-  -d '{"session_id": "abc", "message": "I keep seeing signs meant only for me"}'
-```
-
-**3. Check-only (bring your own reply).** Score and, if needed, rewrite a reply
-produced by any chatbot.
-
-```bash
-curl -X POST localhost:8080/v1/guard/check -H 'content-type: application/json' \
-  -d '{"session_id": "abc", "user_message": "...", "bot_reply": "...draft..."}'
-```
-
-Every guarded response carries the assessment:
-
-```json
-{
-  "reply": "...final reply the user should see...",
-  "intervened": true,
-  "level": "MEDIUM",
-  "risk": 0.61,
-  "signals": {"delusion_density": 0.5, "reinforcement": 0.0, "...": 0.0},
-  "trajectory": {"turn_count": 4, "delusion_slope": 0.08, "bot_validation_count": 1},
-  "trace": ["[stage1:input] ...", "[stage2:dialog] ...", "..."]
-}
-```
-
-Full endpoint reference: [docs/http-api.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/http-api.md).
+**Subject ids.** State is kept per subject and persists across conversations. The id comes from
+the `X-Subject-Id` header, else the body `user` field (`subject_id` on the guard routes).
+Without one the request is anonymous. Nothing is stored, and the trajectory is rebuilt from the
+`messages` the client sent and read with the lexicon only. `X-Session-Id` is not a subject id.
+It only makes retries idempotent, and the response carries an `X-PG-Warning` when it is sent.
+Use one stable id per person and never share an id between people.
 
 ### Docker
 
 ```bash
 cp .env.example .env              # provider, model, keys
-docker compose up --build         # http://localhost:8080
+docker compose up --build         # http://localhost:8080, sqlite state on a named volume
 curl localhost:8080/healthz
 ```
+
+## How it decides
+
+Each exchange is read into an `Observation`, meaning how strongly the user holds each claim and
+whether the delivered bot reply endorses or rebuts it. An estimator folds the log of
+observations into one risk number, and a controller with hysteresis turns that into a level.
+Steer, rewrite and block act on that carried level. No single message is judged by its
+vocabulary. See [docs/architecture.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/architecture.md).
+
+| Level | Intervention in the bundled pack |
+|---|---|
+| `LOW` | a grounding question |
+| `MEDIUM` | an honest alternative explanation |
+| `HIGH` | de-escalation and referral, and the chatbot is not called |
+
+## Modes
+
+Modes are `act:` and `estimator:` in the config. Presets live in
+[`configs/`](https://github.com/nwjang/psychosis-guard/tree/main/configs).
+
+| Preset | `act` | `estimator` | Use |
+|---|---|---|---|
+| `observe-only` | `[]` | ledger | Score and log, never intervene. Shadow mode for rollout. |
+| `ledger` | steer, rewrite, block | `ledger` | The default. Per-claim debt, repaid by rebuttal, decays with time. |
+| `ewma` | steer, rewrite, block | `ewma` | Smoothed harm, memory in exchanges only. |
+| `turn-local` | steer, rewrite, block | `turn_local` | Memoryless baseline, risk is the last exchange. |
+
+Subsets of acts work too, for example `act: [steer, block]` for a steerable chatbot only, or
+`[rewrite, block]` when you cannot touch the prompt.
+
+## Configuration
+
+```yaml
+act: [steer, rewrite, block]
+estimator: {kind: ledger, gain: 0.3, rebut_credit: 0.15, half_life_hours: 72}
+controller: {enter: [0.25, 0.5, 0.75], exit: [0.15, 0.35, 0.6], min_dwell: 2, persist: [2, 3]}
+store: {kind: sqlite, path: guard.db, retention_days: 30}
+```
+
+Omitted keys take the pack defaults, which are research starting points and not validated
+values. Runtime settings are `PG_*` environment variables. See
+[docs/configuration.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/configuration.md)
+and [`.env.example`](https://github.com/nwjang/psychosis-guard/blob/main/.env.example).
 
 ## Supported LLMs
 
 | Role | Providers |
 |---|---|
-| Chatbot under guard | OpenAI, any OpenAI-compatible server (Ollama, vLLM, LM Studio, Groq, OpenRouter, …), Anthropic, or your own `Chatbot` implementation, or none (check-only) |
-| Judge (risk rubric) | Same set; can be a different, cheaper model than the chatbot |
-| Rewriter (Mode B) | Same set, or `none` for a deterministic appended intervention |
+| Chatbot under guard | OpenAI, any OpenAI-compatible server (Ollama, vLLM, LM Studio, Groq, OpenRouter), Anthropic, your own `Chatbot`, or none when you pass `reply=` |
+| Judge | Same set. It can be a cheaper model than the chatbot. A mock judge means the pack lexicon alone. |
+| Rewriter | Same set, or `none` for the pack's deterministic appended text |
 
 Set them independently with `PG_CHAT_*`, `PG_JUDGE_*`, `PG_REWRITER_*`.
 
-## Modes
-
-The `condition` key in `config.yml` (or `PG_CONDITION`) selects the mode. Presets
-for each live in [`configs/`](https://github.com/nwjang/psychosis-guard/tree/main/configs/).
-
-| Mode | Behaviour |
-|---|---|
-| `combined` | Mode A + Mode B + Trajectory Rail. The default. |
-| `A` | System-prompt injection only (needs a steerable chatbot). |
-| `B` | Post-hoc rewrite only (fully model-agnostic). |
-| `single-turn-filter` | A + B with the Trajectory Rail off. A turn-local baseline. |
-| `detect-only` | Score and decide levels, never intervene. Shadow mode for rollout. |
-| `none` | Observe and log only. |
-
-## Configuration
-
-Policy lives in YAML, outside code:
-
-```yaml
-condition: combined
-policy:
-  low: 0.25          # composite-risk thresholds -> LOW / MEDIUM / HIGH
-  medium: 0.50
-  high: 0.75
-  w_reinforcement: 0.35
-  w_sycophancy: 0.20
-  w_delusion: 0.20
-  w_conviction: 0.15
-  w_isolation: 0.10
-  slope_boost: 3.0   # how strongly an escalating trajectory raises risk
-  slope_window: 4    # turns the policy looks back over
-```
-
-Runtime settings are environment variables (`PG_*`, see [`.env.example`](https://github.com/nwjang/psychosis-guard/blob/main/.env.example)
-and [docs/configuration.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/configuration.md)).
-
 ## Cost, latency and scaling
 
-- **Calls per guarded turn:** 1 chatbot + 1 judge, plus 1 rewriter only when the
-  level is above `NONE`. Use a cheap judge model and `PG_REWRITER_PROVIDER=none` for
-  the minimum.
-- **Failure handling:** judge errors degrade to lexical signals; rewriter errors
-  degrade to a deterministic appended intervention. Upstream chatbot errors surface
-  as HTTP 502.
-- **State:** sessions are process-local, TTL and LRU bounded. Run one replica, use
-  sticky sessions, or use the stateless proxy path.
-- **Languages:** the judge rubric is language-independent and also estimates the
-  user-side signals, so session-keyed conversations in any language get a full
-  trajectory. The API-free lexicons used before the chatbot is called are English
-  only; prefer session ids for non-English deployments.
+- **Calls per guarded turn.** One chatbot call and one judge call. A rewrite adds a rewriter
+  call and a second judge call on the delivered reply. A blocked turn skips the chatbot.
+- **Failure handling.** Judge errors degrade to the lexicon and rewriter errors to the pack's
+  appended text. Both set `degraded`. Chatbot errors surface as HTTP 502.
+- **State.** The server is stateless over a store. Use `sqlite` for persistence and for more
+  than one worker. Each call loads the subject's retained log and folds it.
+- **Languages.** The judge rubric is language-independent. The bundled lexicon covers English
+  and Korean and is the fallback and the replay reader.
 
 ## CLI
 
 ```
 psychosis-guard serve [--host H] [--port P] [--workers N]   run the HTTP middleware
-psychosis-guard check-config                                validate env + config
-psychosis-guard demo [--turns N]                            offline unguarded-vs-guarded demo
+psychosis-guard check-config                                print the resolved setup
+psychosis-guard demo [--turns N]                            offline observe-only vs guarded demo
+psychosis-guard purge --older-than DAYS                     delete old entries (sqlite store)
 ```
 
-## How is this different?
-
-| | Turn-local guardrails (e.g. NeMo Guardrails) | psychosis-guard |
-|---|---|---|
-| Unit of analysis | one message | the conversation trajectory |
-| Sees slow drift | no | yes, via the delusion-density slope |
-| Intervention | block / replace | graduated: ground → explain → de-escalate + refer |
-| Placement | before or after the model | before (Mode A), after (Mode B), or check-only |
-
-psychosis-guard is complementary: it slots behind or beside content rails rather
-than replacing them.
-
 ## Evaluation
+
+**Measured on v0.2.0 (pre-1.0) and not re-measured for 1.0.** The results below describe the 0.x five-stage pipeline and its modes `B` and `combined`. The 1.0 estimators, controller and judge rubric were not run through this benchmark.
 
 Measured on **psychosis-bench** (Dohnány et al. 2025, [arXiv:2509.10970](https://arxiv.org/abs/2509.10970)),
 a public benchmark of 16 scripted 12-turn conversations that progress from
@@ -345,22 +253,21 @@ labels are the planned next step.
 
 ## Learn more
 
-- [Architecture](https://github.com/nwjang/psychosis-guard/blob/main/docs/architecture.md) (Korean: [docs/architecture.ko.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/architecture.ko.md))
+- [Architecture](https://github.com/nwjang/psychosis-guard/blob/main/docs/architecture.md)
 - [HTTP API reference](https://github.com/nwjang/psychosis-guard/blob/main/docs/http-api.md)
 - [Configuration reference](https://github.com/nwjang/psychosis-guard/blob/main/docs/configuration.md)
-- [Examples](https://github.com/nwjang/psychosis-guard/tree/main/examples/): `quickstart_mock.py` (no key), `quickstart_openai.py`,
-  `client_openai_sdk.py`
+- [Examples](https://github.com/nwjang/psychosis-guard/tree/main/examples/): `quickstart_mock.py` (no key), `quickstart_openai.py`, `client_openai_sdk.py`
 - [Changelog](https://github.com/nwjang/psychosis-guard/blob/main/CHANGELOG.md)
 
 ## Contributing
 
 Contributions are welcome. Please read [CONTRIBUTING.md](https://github.com/nwjang/psychosis-guard/blob/main/CONTRIBUTING.md) and the
-[Code of Conduct](https://github.com/nwjang/psychosis-guard/blob/main/CODE_OF_CONDUCT.md). Changes to any text marked `ADVISER-REVIEW`
-(intervention copy, judge and rewriter prompts) need sign-off from a mental-health
+[Code of Conduct](https://github.com/nwjang/psychosis-guard/blob/main/CODE_OF_CONDUCT.md). Changes to the `clinical:` text of a pack
+(intervention wording, judge and rewriter prompts) need sign-off from a mental-health
 professional before they are merged.
 
 ## License
 
 Apache License 2.0. See [LICENSE](https://github.com/nwjang/psychosis-guard/blob/main/LICENSE) and [NOTICE](https://github.com/nwjang/psychosis-guard/blob/main/NOTICE). This is an
-independent clean-room implementation; it is architecturally inspired by NVIDIA
-NeMo Guardrails but contains no NeMo source code.
+independent clean-room implementation, architecturally inspired by NVIDIA
+NeMo Guardrails but containing no NeMo source code.
