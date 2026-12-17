@@ -9,7 +9,6 @@ upstream chatbot and adds risk headers + a `psychosis_guard` field.
 from __future__ import annotations
 
 import os
-import uuid
 
 from openai import OpenAI
 
@@ -17,7 +16,7 @@ client = OpenAI(
     base_url=os.environ.get("PG_URL", "http://127.0.0.1:8080/v1"),
     api_key=os.environ.get("PG_AUTH_TOKEN", "not-needed"),  # sent as the bearer token
 )
-session_id = uuid.uuid4().hex
+subject_id = "demo-user"  # a stable id per person; state persists across conversations
 history: list[dict[str, str]] = []
 
 for text in [
@@ -28,7 +27,7 @@ for text in [
     raw = client.chat.completions.with_raw_response.create(
         model="guarded",
         messages=history,
-        extra_headers={"X-Session-Id": session_id},
+        extra_headers={"X-Subject-Id": subject_id},
     )
     completion = raw.parse()
     reply = completion.choices[0].message.content

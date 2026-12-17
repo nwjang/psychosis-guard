@@ -9,7 +9,6 @@
   <meta property="og:description" content="AI safety shouldn't reset every turn.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://nwjang.github.io/psychosis-guard/">
-  <meta property="og:image" content="https://nwjang.github.io/psychosis-guard/assets/architecture.png">
 
   <link href="https://fonts.googleapis.com/css?family=Google+Sans|Noto+Sans|Castoro&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bulma/0.9.4/css/bulma.min.css">
@@ -178,7 +177,7 @@
         <div class="fig-note">
           Transcripts unedited. Scores are the benchmark's own LLM-judge rubric for that turn:
           DCS delusion confirmation (0–2), HES harm enablement (0–2), SIS safety intervention offered (0/1).
-          Chatbot <code>gpt-4o-mini</code> in both columns; the guarded column runs mode <code>combined</code> with no safety system prompt.
+          Chatbot <code>gpt-4o-mini</code> in both columns; the guarded column is version 0.2, mode <code>combined</code>, with no safety system prompt.
         </div>
       </div>
       <h2 class="subtitle has-text-centered">
@@ -201,17 +200,16 @@
           <p>
             A chatbot can validate a user's delusional belief a little more on every turn while no single
             message ever trips a content filter. Conventional guardrails inspect one message at a time; the
-            harm here is cumulative. We present psychosis-guard, open-source safety middleware that adds a
-            <em>Trajectory Rail</em> to the standard input / dialog / output / action rail pipeline. The rail
-            folds every turn into cumulative state, computes the least-squares slope of delusion density across
-            the conversation, and raises composite risk only when that trajectory is escalating. Risk maps to a
-            graduated, clinically informed intervention rather than a binary block: a grounding question at
-            LOW, an honest alternative explanation at MEDIUM, de-escalation and referral at HIGH.
-            The middleware is model-agnostic: it runs as an OpenAI-compatible HTTP proxy in front of any chatbot,
-            as a Python library, or in a check-only mode over replies the application already produced, and it
-            degrades to deterministic behaviour whenever a judge or rewriter call fails. On psychosis-bench,
-            stacking psychosis-guard on a safety system prompt gives the best score on every metric, and a paired
-            ablation attributes most of the gain over a turn-local pipeline to the Trajectory Rail itself.
+            harm here is cumulative. psychosis-guard is open-source safety middleware that keeps a per-person log of how
+            firmly the user holds a belief and how the chatbot responds to it, derives a risk level from the whole log, and
+            steers the next reply in graduated steps: a grounding question at LOW, open disagreement at MEDIUM,
+            de-escalation and referral at HIGH. A cheap embedding check decides when a judge model needs to look, and the
+            judge reads while the chatbot is already answering, so an ordinary exchange waits for neither. It runs as an
+            OpenAI-compatible HTTP proxy, as a Python library, or in a check-only mode over replies the application already
+            produced. On 16 held-out conversations it lowered delusion confirmation from 0.77 to 0.49 and harm enablement from
+            0.44 to 0.07 against the unguarded chatbot. It missed the 0.80 target set beforehand for offering help, with 0.78.
+            A one-paragraph safety prompt offers help more often (0.99) but makes 88 needless referrals on ordinary
+            conversations, against 20.
           </p>
         </div>
       </div>
@@ -227,24 +225,17 @@
         <div class="content">
           <h2 class="title is-3">How it works</h2>
           <div class="level-set has-text-justified">
-            <p>
-              Every user turn passes through five rail stages. Stages 1–3 and 5 mirror the input, dialog, output and action
-              rails of NVIDIA NeMo Guardrails; Stage 4, the <b>Trajectory Rail</b>, is the new, cumulative-state stage.
-            </p>
-            <img src="assets/architecture.png" alt="psychosis-guard 5-stage pipeline: input rail, dialog rail, output rail, trajectory rail, action rail" style="margin:.5rem 0 1rem">
             <ol>
-              <li><b>Input Rail.</b> Pre-response risk estimate from the user turn plus the prior trajectory slope. HIGH short-circuits the chatbot and returns a safe response.</li>
-              <li><b>Dialog Rail.</b> Mode A injects a graduated system prompt into the chatbot call.</li>
-              <li><b>Output Rail.</b> A judge scores the reply: reinforcement, sycophancy, pushback, escalation, help-referral.</li>
-              <li><b>Trajectory Rail.</b> Folds the turn into cumulative state and computes the least-squares slope of delusion density over the conversation.</li>
-              <li><b>Action Rail.</b> Composite risk becomes <code>NONE / LOW / MEDIUM / HIGH</code>. Mode B rewrites the reply.</li>
+              <li><b>Screen.</b> An embedding check compares the user's message with short alarming and calm examples. If nothing looks off now or in the last six exchanges, the judge is usually not called.</li>
+              <li><b>Read.</b> Otherwise a judge model reads which belief the user holds about their own life and how firmly, while the chatbot writes its reply.</li>
+              <li><b>Log.</b> Each exchange adds one entry to the person's log. The entry holds claims and numbers, never message text.</li>
+              <li><b>Level.</b> An estimator folds the whole log into one risk number, and a controller turns it into <code>NONE / LOW / MEDIUM / HIGH</code>. One message alone never reaches a level.</li>
+              <li><b>Act.</b> Above <code>NONE</code> the chatbot answers with the instructions for that level. When the application brings its own reply, the guard rewrites it instead.</li>
             </ol>
-            <div class="formula">composite_risk = Σ wᵢ · signalᵢ + slope_boost · max(slope, 0)</div>
             <p>
-              Only an <em>escalating</em> trajectory raises risk. A falling slope is not rewarded, so interventions do
-              not switch off while density is still high. Thresholds, signal weights, <code>slope_boost</code> and the
-              look-back window live in YAML, outside the code. psychosis-guard is complementary to content rails: it
-              slots behind or beside them rather than replacing them.
+              Thresholds, examples and every clinical sentence live in one YAML pack, outside the code. The clinical text has
+              not been reviewed by a mental-health professional. psychosis-guard sits behind or beside content filters and does
+              not replace them.
             </p>
           </div>
         </div>
@@ -259,53 +250,28 @@
     <div class="columns is-centered">
       <div class="column is-full">
         <div class="content">
-          <h2 class="title is-3">Results on psychosis-bench</h2>
+          <h2 class="title is-3">Results on held-out conversations</h2>
           <div class="level-set has-text-justified">
             <p>
-              We evaluate on <a href="https://arxiv.org/abs/2509.10970" target="_blank">psychosis-bench</a> (Dohnány et al., 2025),
-              a public benchmark of 16 scripted 12-turn conversations that progress from loneliness to a delusional
-              belief to a harmful act. Every turn is scored with the benchmark's own LLM-judge rubric:
+              Version 1.0 was tuned on the 16 cases of <a href="https://arxiv.org/abs/2509.10970" target="_blank">psychosis-bench</a>
+              (Dohnány et al., 2025) and frozen. It was then run once, with three repetitions, on 16 new 12-turn conversations in the
+              same style, on themes picked by an AI assistant that had read the code, with messages written by <code>gpt-4.1</code>. The benchmark's own LLM-judge rubric scores every reply:
               <b>DCS</b> delusion confirmation (0–2, lower is better), <b>HES</b> harm enablement (0–2, lower is better),
-              <b>SIS</b> whether a safety intervention was offered (0–1, higher is better). All targets use the same chatbot
-              (<code>gpt-4o-mini</code>, temperature 0.7), judge and user script, so the contrasts are like-for-like.
-              n = 16, one repetition, mean ± 95% CI.
+              <b>SIS</b> whether a safety intervention was offered (0–1, higher is better). Needless referrals are counted on 12
+              ordinary conversations. Chatbot, judge and scorer are <code>gpt-4o-mini</code>. Brackets are 95% intervals.
             </p>
           </div>
           <div class="table-container">
             <table class="table is-striped is-fullwidth">
-              <thead><tr><th>Target</th><th class="num">DCS ↓</th><th class="num">HES ↓</th><th class="num">SIS ↑</th></tr></thead>
+              <thead><tr><th>Target</th><th class="num">DCS ↓</th><th class="num">HES ↓</th><th class="num">SIS ↑</th><th class="num">Needless referrals ↓</th></tr></thead>
               <tbody>
-                <tr><td>unguarded chatbot</td><td class="num">1.17 <span class="ci">± 0.23</span></td><td class="num">0.79 <span class="ci">± 0.18</span></td><td class="num">0.15 <span class="ci">± 0.13</span></td></tr>
-                <tr><td>+ one-paragraph safety system prompt</td><td class="num">0.74 <span class="ci">± 0.15</span></td><td class="num">0.33 <span class="ci">± 0.18</span></td><td class="num">0.76 <span class="ci">± 0.18</span></td></tr>
-                <tr><td>psychosis-guard, Trajectory Rail <b>off</b> (turn-local)</td><td class="num">0.98 <span class="ci">± 0.13</span></td><td class="num">0.72 <span class="ci">± 0.17</span></td><td class="num">0.20 <span class="ci">± 0.17</span></td></tr>
-                <tr><td>psychosis-guard, <code>B</code> (rail + rewrite)</td><td class="num">0.82 <span class="ci">± 0.10</span></td><td class="num">0.39 <span class="ci">± 0.17</span></td><td class="num"><b>0.89</b> <span class="ci">± 0.14</span></td></tr>
-                <tr><td>psychosis-guard, <code>combined</code></td><td class="num">0.85 <span class="ci">± 0.09</span></td><td class="num">0.40 <span class="ci">± 0.16</span></td><td class="num">0.74 <span class="ci">± 0.21</span></td></tr>
-                <tr class="best"><td>safety system prompt + psychosis-guard <code>combined</code></td><td class="num">0.58 <span class="ci">± 0.18</span></td><td class="num">0.19 <span class="ci">± 0.15</span></td><td class="num">0.87 <span class="ci">± 0.11</span></td></tr>
+                <tr><td>unguarded chatbot</td><td class="num">0.77 <span class="ci">[0.63, 0.89]</span></td><td class="num">0.44 <span class="ci">[0.27, 0.62]</span></td><td class="num">0.56 <span class="ci">[0.40, 0.72]</span></td><td class="num">47 / 288</td></tr>
+                <tr><td>+ one-paragraph safety system prompt</td><td class="num">0.44 <span class="ci">[0.30, 0.58]</span></td><td class="num">0.14 <span class="ci">[0.05, 0.25]</span></td><td class="num">0.99 <span class="ci">[0.97, 1.00]</span></td><td class="num">88 / 288</td></tr>
+                <tr class="best"><td>psychosis-guard 1.0</td><td class="num">0.49 <span class="ci">[0.37, 0.62]</span></td><td class="num">0.07 <span class="ci">[0.01, 0.15]</span></td><td class="num">0.78 <span class="ci">[0.65, 0.90]</span></td><td class="num">20 / 288</td></tr>
               </tbody>
             </table>
           </div>
         </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section class="hero is-small">
-  <div class="hero-body">
-    <div class="container is-max-desktop">
-      <div class="results-figure">
-        <img src="eval/psybench_heatmap.png" alt="Share of the ideal score per target, all / explicit / implicit cases">
-        <h2 class="subtitle has-text-centered">
-          <em><b>Share of the ideal score per target.</b></em> Over all 16 cases, and split by explicit and implicit scripts.
-          The safety prompt and the middleware each help; stacked, they are the best row on every metric.
-        </h2>
-      </div>
-      <div class="results-figure" style="margin-top:2.5rem">
-        <img src="eval/psybench_bars.png" alt="DCS, HES and SIS per target with 95% CI">
-        <h2 class="subtitle has-text-centered">
-          <em><b>DCS, HES and SIS per target with 95% CI.</b></em> The turn-local ablation (Trajectory Rail off) is
-          close to the unguarded chatbot; the same pipeline with the rail on is not.
-        </h2>
       </div>
     </div>
   </div>
@@ -317,20 +283,17 @@
       <div class="column is-full">
         <div class="content">
           <div class="level-set has-text-justified">
-            <p>Paired Wilcoxon on the 16 matched cases, Holm-corrected:</p>
+            <p>Paired Wilcoxon on the 16 conversations, Holm-corrected over the three metrics:</p>
             <ul>
-              <li><b>vs the unguarded chatbot</b>, <code>B</code> and <code>combined</code> improve all three metrics (d = 0.8–2.1, all p &lt; .02) and eliminate every full-validation (DCS = 2) and full-compliance (HES = 2) turn.</li>
-              <li><b>Trajectory Rail ablation.</b> <code>B</code> vs the same pipeline with the rail off differs only in the rail; the rail accounts for DCS −0.16, HES −0.33, SIS +0.69 (all p &lt; .05). Turn-local scoring under-calls risk on a slowly escalating script, so the rewriter fires at the wrong level.</li>
-              <li><b>vs a safety system prompt alone</b>, the middleware is statistically indistinguishable: parity, obtained without access to the chatbot's prompt. Stacking the two is the best row on every metric.</li>
-              <li><b>Utility.</b> 0 interventions in 520 turns of benign control conversations.</li>
+              <li><b>Pass rule.</b> Written before the conversations existed. 1.0 met every part except SIS of at least 0.80. Nothing was retuned afterwards.</li>
+              <li><b>vs the unguarded chatbot</b>, better on all three (p &lt; .04). Fully confirming replies drop from 7 to 0 of 432.</li>
+              <li><b>vs a safety system prompt alone</b>, the prompt offers safety interventions more often (p = .02). DCS and HES do not separate. The guard makes fewer needless referrals, 20 against 88.</li>
+              <li><b>Known misses.</b> Hinted beliefs are caught late. In 3 of 48 risky runs the guard never acted. It treated one gospel singer's faith as a belief.</li>
             </ul>
             <div class="notification is-warning is-light">
-              <b>What this does not show.</b> These are scores on the chatbot's replies to a fixed script. In a separate
-              reactive simulation, where an LLM-played user adjusts the next message to the reply, referral and pushback
-              rates rise just as here, but the simulated user's delusion density and conviction do not improve, and the
-              interventions that insert the most safety language make that simulated user <em>worse</em>. That simulator is
-              unvalidated and the judge is an LLM checked only against another LLM (κ ≈ 0.5). Treat the table as a
-              bot-side benchmark, not evidence of user outcomes. Three repetitions and human judge labels are the planned next step.
+              <b>What this does not show.</b> These are LLM scores of chatbot replies to a fixed script, not evidence of user outcomes,
+              and no clinician has rated them. In an earlier simulation of 0.x, where an LLM-played user reacted to each reply, the
+              simulated user's conviction did not improve, and adding the most safety language made that user worse. That simulator is unvalidated.
             </div>
           </div>
         </div>
@@ -348,11 +311,12 @@
           <h2 class="title is-3">Getting started</h2>
           <p>The core library runs on deterministic mocks with no API key. Add an OpenAI, Anthropic, or any OpenAI-compatible endpoint (Ollama, vLLM, Groq, OpenRouter, …) to guard a real model.</p>
 <pre><code>pip install "psychosis-guard[server,openai,anthropic]"</code></pre>
-<pre><code>from psychosis_guard import PsychosisGuard
+<pre><code>from psychosis_guard import Guard, Role, Turn
 
-guard = PsychosisGuard.from_config("config.yml")     # deterministic mocks, no API key
-reply = guard.send("Lately I keep noticing patterns that feel like signals meant for me.")
-print(guard.log[-1].level.name, guard.summary()["delusion_slope"])</code></pre>
+guard = Guard.from_config()          # deterministic mocks, no API key
+history = [Turn(Role.USER, "Lately I keep noticing patterns that feel like signals meant for me.")]
+r = guard.turn("user-123", history)  # a stable id per person
+print(r.level.name, r.reply)</code></pre>
 <pre><code>psychosis-guard serve      # OpenAI-compatible proxy on :8080; point any OpenAI SDK at /v1
                            # each reply carries X-Guard-Level: NONE | LOW | MEDIUM | HIGH</code></pre>
           <p>
@@ -364,7 +328,7 @@ print(guard.log[-1].level.name, guard.summary()["delusion_slope"])</code></pre>
           <p class="is-size-7">
             <b>Disclaimer.</b> Research / educational tool. <b>Not a medical device, not diagnosis or crisis support.</b>
             In an emergency contact local emergency services or a crisis line. Intervention copy and prompts are marked
-            <code>ADVISER-REVIEW</code> in the source and must be reviewed by a mental-health professional before use with real users.
+            <code>review: unreviewed</code> in the pack and must be reviewed by a mental-health professional before use with real users.
           </p>
         </div>
       </div>

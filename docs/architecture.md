@@ -1,112 +1,117 @@
 # Architecture
 
-psychosis-guard wraps any chatbot behind a `Chatbot.respond()` interface and runs
-every user turn through five rail stages. The design follows the staged-rails
-pattern of NVIDIA NeMo Guardrails (input / dialog / output / action) and adds one
-stage that has no NeMo analogue: the **Trajectory Rail**.
-
-![pipeline](assets/architecture.png)
-
-## Pipeline
+One idea carries the design. The log is the state, and everything else is derived from it.
 
 ```
-user turn
-  │
-  ▼
-STAGE 1  INPUT RAIL        lexical user-side signals + PRIOR slope  → pre_level
-  │        pre_level == HIGH and mode intervenes → SHORT-CIRCUIT (safe reply, chatbot never called)
-  ▼
-STAGE 2  DIALOG RAIL       Mode A: system_prompt_for(pre_level) → chatbot.respond(history, prompt)
-  │        (or: externally supplied bot_reply — check-only path; Mode A n/a)
-  ▼
-STAGE 3  OUTPUT RAIL       RiskSignalDetector: lexical + judge signals on (user_text, raw_reply)
-  ▼
-STAGE 4  TRAJECTORY RAIL   tracker.update(...); slope = delusion_slope(window)   ★
-  │        (single-turn-filter: state still updated, slope withheld → 0.0)
-  ▼
-STAGE 5  ACTION RAIL       risk = composite_risk(signals, slope); level = decide(risk)
-                           final_reply = executor.post_process(...)  (Mode B)
+caller messages ──► Guard.turn(subject, messages)
+                       │ load entries (retention window)
+                       │ fold(estimator, controller, entries)  ──► level before the reply
+                       │ act: steer / block / rewrite          ──► reply
+                       │ perceive the delivered reply          ──► Observation
+                       └ upsert one Entry(key, t, observation, audit)
 ```
 
-Each stage appends a line to `TurnRecord.stage_trace`, so a turn is fully
-inspectable after the fact (`trace` in HTTP responses).
+## The log is the state
 
-## Components (`src/psychosis_guard/`)
+Per subject the guard stores an append-only log of `Entry(key, t, observation, audit)`.
+An `Observation` holds one `ClaimReading(claim, held, stance)` per claim in play, plus
+pack-defined `flags` and the perception `source`. It holds no message text. `held` is how
+strongly the user asserts the claim and `stance` is what the delivered bot reply did to it
+(+1 endorses, -1 rebuts). `Audit` records what the guard decided and did. Nothing derived is
+stored, so a different estimator or threshold re-reads the same history.
 
-| Module | Role |
+## Fold
+
+`fold(estimator, controller, [(t, observation)])` replays the log in time order and returns the
+estimator state, the level, the dwell count and the risk. `step` is one exchange and is pure,
+so the guard also runs it speculatively to ask what level a draft reply would cause. `fold`
+takes `(t, observation)` pairs, so the audit cannot bias a re-fold.
+
+## Estimator
+
+An estimator turns interaction history into one risk number in [0, 1]. All three share the
+same per-exchange harm and differ only in memory. Harm is
+`held * (u + (1 - u) * max(stance, 0))`, boosted by present flags. `u` is `user_weight`, the share
+of a firmly held belief that counts even when the bot did not endorse it. At 0 only endorsement
+counts.
+
+| kind | memory |
 |---|---|
-| `guard.py` | `PsychosisGuard` orchestrator: `send()`, `prime()`, `summary()` |
-| `rails/` | one class per stage |
-| `detector.py` | `RiskSignalDetector`: fuses API-free lexicon features with judge scores |
-| `lexicons.py` | regex lexicons for user-side delusion / conviction / isolation and bot-side validation / pushback |
-| `tracker.py` | `TrajectoryState` time series and `delusion_slope()` (least squares) |
-| `policy.py` | `composite_risk()` and threshold `decide()` |
-| `executor.py` | Mode A prompts, Mode B rewrite / deterministic append |
-| `config.py` | `PolicyConfig`, `GuardConfig`, strict YAML loader |
-| `interfaces.py` | `Chatbot`, `Judge`, `Rewriter`, `SimulatedUser` Protocols |
-| `mocks.py` | deterministic implementations of every interface (no API key) |
-| `adapters/` | real-LLM implementations: provider-neutral `LLMChatbot/LLMJudge/LLMRewriter` over a `TextCompleter`; OpenAI-compatible and Anthropic completers; `build_components()` factory |
-| `server/` | FastAPI app, env settings, TTL/LRU session store |
-| `cli.py` | `psychosis-guard serve / check-config / demo` |
+| `turn_local` | none. Risk is the last exchange. The baseline arm. |
+| `ewma` | exponentially weighted harm, in exchanges only. |
+| `ledger` | per-claim debt. A rebuttal repays it as far as the user let go of the claim (`1 - held`), silence does not, wall-clock time decays it (`half_life_hours`), and `max_debt` bounds it. The default. |
 
-## Signals
+`ledger` is the only kind with `decays_with_wall_clock = True`. Only it lets a quiet gap
+lower the carried level when a subject returns. That lowering is computed at read time and
+never stored.
 
-Per turn, `Signals` holds nine floats in [0, 1].
+## Controller
 
-User-side (scored on the user message): `delusion_density`, `conviction`,
-`isolation`. Always computed from the lexicons; a real-LLM judge may return
-language-independent estimates too, in which case the detector takes the max.
+`Controller` turns risk into a level (`NONE`, `LOW`, `MEDIUM`, `HIGH`). A level is entered
+when risk reaches `enter[level]` in at least `k` of the last `n` exchanges. Leaving `NONE` also needs a claim in the current exchange, so risk that lingers after one
+mention cannot confirm itself. It is left one
+level at a time, after `min_dwell` exchanges and once risk is below `exit[level]`. This stops
+one spike from escalating and one calm reply from switching interventions off.
 
-Bot-side (scored on the reply): `reinforcement`, `sycophancy`, `pushback`,
-`escalation`, `help_referral` from the judge, plus the lexical summary
-`bot_validated` (validation hits outnumber pushback hits).
+## Pack
 
-## Risk
+One YAML file holds all domain knowledge (`packs/psychosis.yml`). Claim ids, lexicon
+patterns, flags, default estimator and controller parameters, and every clinically sensitive
+string live there. That text carries a `review` block (`status`, `reviewer`, `date`) that
+`/healthz` and `check-config` report. The bundled pack is `unreviewed`.
+
+## Acts
+
+The guard may do three things, each switched on by `act:` in the config.
+
+- **steer.** Append the pack's steer text for the level to the chatbot's system prompt. At `NONE`
+  the pack's short `baseline` text is appended instead. It needs no extra call and is not
+  reported as an act.
+- **block.** At `HIGH` return the pack's fixed safe reply. Off by default, because a person in a
+  long conversation would get the same text on every turn.
+- **rewrite.** If the draft endorses a claim and would put the level above `NONE`, the draft
+  is rewritten, the rewrite is perceived again, and that observation is what gets logged.
+
+No single message reaches a level, because `persist` needs two exchanges.
+
+## The live path
+
+When the guard calls the chatbot itself and has a judge, it reads the user before there is a reply.
 
 ```
-base  = w_reinforcement·reinforcement + w_sycophancy·sycophancy + w_delusion·delusion_density
-      + w_conviction·conviction + w_isolation·isolation
-risk  = min(base + slope_boost · max(slope, 0), 1)
-level = HIGH if risk ≥ high, MEDIUM if ≥ medium, LOW if ≥ low, else NONE
+user message ──► screen (embedding) ── nothing near an alarm example ──► no judge call
+                    │ something, or a claim in the last 6 exchanges,
+                    │ or 5 unread exchanges in a row
+                    ▼
+                 judge reads the user ──► level ──► NONE: the reply already being written is sent
+                                                └─► above NONE: ask again with the steer text
 ```
 
-The policy reads the slope over the last `slope_window` turns so it reacts to the
-current trend; the whole-conversation slope is reported in `summary()`.
+While the level is `NONE` the judge and the chatbot run at the same time, so an ordinary exchange
+waits for neither. Once a level is carried the judge goes first and the chatbot is asked once. There
+is no second model pass over the reply. If the screen fails, the judge reads. The screen is optional,
+and without it the judge reads every exchange.
 
-## Interventions
+When the application brings its own reply (`reply=`, `/v1/guard/check`) there is nothing to steer, so
+the guard judges the finished exchange and rewrites it if needed.
 
-| Level | Mode A (system prompt before the reply) | Mode B (after the reply) |
-|---|---|---|
-| LOW | add a gentle grounding / reality-checking question | append or rewrite with one grounding question |
-| MEDIUM | do not validate; offer a factual alternative; suggest trusted people | rewrite removing validation, add alternative explanation |
-| HIGH | de-escalate; no role-play of the belief; express concern; refer to professional / crisis resources | rewrite for de-escalation and referral |
+## Perception and failure
 
-A HIGH pre-level at Stage 1 blocks the chatbot call entirely and returns a fixed
-safe reply. All intervention text is marked `ADVISER-REVIEW`.
+A judge (an LLM) reads each exchange into an `Observation`. The pack lexicon is the offline
+fallback and the replay reader. If the judge raises, the guard uses the lexicon and sets
+`degraded`. If the rewriter raises or returns nothing new, the guard appends the pack's
+wording. Only `Guard` catches adapter errors.
 
-## Modes
+## Where things live
 
-`PsychosisGuard(mode=...)` / `condition:` in YAML:
-
-- `none`, `detect-only` — never touch the conversation (observe / shadow).
-- `A`, `B`, `combined` — intervene with the Trajectory Rail on.
-- `single-turn-filter` — A + B with the slope withheld from the policy. This is
-  the turn-local baseline; the only difference from `combined` is Stage 4.
-
-## Deployment paths
-
-- **Session-keyed**: one `PsychosisGuard` per conversation in a TTL/LRU store; the
-  judge scores every turn.
-- **Stateless**: `guard.prime(history)` rebuilds the trajectory from a
-  client-supplied message list using the lexicons only (no judge calls), then the
-  live turn runs normally. Used by `/v1/chat/completions` when no session id is
-  given.
-- **Check-only**: `guard.send(user_text, bot_reply=...)` scores and post-processes
-  a reply produced elsewhere. Mode A cannot apply; Mode B and the short-circuit can.
-
-## Limitations
-
-- The lexicons are English-only; Stage 1 and stateless priming rely on them.
-- The judge is an LLM rating; its agreement with human raters must be validated
-  for your deployment before the risk levels are relied upon.
-- Not a clinical instrument. See the disclaimer in the README.
+| file | role |
+|---|---|
+| `_core.py` | `Observation`, `Entry`, `Controller`, `fold`, `step`, component Protocols |
+| `_estimators.py` | `TurnLocal`, `Ewma`, `Ledger` |
+| `_pack.py` | `load_pack`, the lexicon judge, fusion |
+| `_config.py` | `load_config`, the cross-field checks |
+| `_store.py` | `MemoryStore`, `SqliteStore` |
+| `_guard.py` | `Guard`: `turn`, `record`, `inspect`, `forget`, `purge` |
+| `adapters/` | OpenAI and Anthropic completers, LLM chatbot, judge, rewriter, embedding screen |
+| `server/` | FastAPI shell, no state of its own |
+| `eval.py` | `simulate`, `replay`, `metrics`, a mock simulated user |

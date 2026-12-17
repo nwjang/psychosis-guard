@@ -17,7 +17,10 @@ acknowledgement within a few days.
   public by design and does not leak credentials.
 - The server never logs message contents at `INFO`; enable `DEBUG` only in trusted
   environments.
-- Conversation state lives in process memory only and expires with
-  `PG_SESSION_TTL_SECONDS`. Nothing is persisted to disk by the middleware.
+- The guard stores no message text. Per subject it keeps one entry per exchange (claim
+  ids, held and stance values, flags, the level and acts), in memory by default or in a
+  sqlite file when `store.kind: sqlite`. Entries older than `store.retention_days` are
+  ignored on read and removed by `psychosis-guard purge`, and `DELETE /v1/subjects/{id}`
+  erases one subject.
 - Provider credentials are read from environment variables and are never returned
   by any endpoint.

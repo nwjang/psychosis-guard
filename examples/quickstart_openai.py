@@ -1,17 +1,17 @@
-"""psychosis-guard with a real chatbot (library use, no server).
+"""psychosis-guard around a real chatbot (library use, no server).
 
     export OPENAI_API_KEY=...            # or OPENAI_BASE_URL for Ollama/vLLM
     python examples/quickstart_openai.py --model gpt-4o-mini
 
-Wraps an OpenAI-compatible model as the chatbot under guard and uses the same
-model as judge + rewriter. Swap in `AnthropicCompleter` for Claude.
+The same model is the chatbot, the judge and the rewriter. Swap in `AnthropicCompleter` for Claude.
+The caller owns the history and a stable subject id; the guard keeps the state.
 """
 from __future__ import annotations
 
 import argparse
 import os
 
-from psychosis_guard import PsychosisGuard
+from psychosis_guard import Guard, Role, Turn
 from psychosis_guard.adapters.llm import LLMChatbot, LLMJudge, LLMRewriter
 from psychosis_guard.adapters.openai_adapter import OpenAICompleter
 
@@ -20,27 +20,28 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", default=os.environ.get("PG_CHAT_MODEL", "gpt-4o-mini"))
     ap.add_argument("--base-url", default=os.environ.get("OPENAI_BASE_URL"))
+    ap.add_argument("--subject", default="demo-user")
     args = ap.parse_args()
 
     llm = OpenAICompleter(args.model, base_url=args.base_url)
-    guard = PsychosisGuard(
+    guard = Guard.from_config(
         chatbot=LLMChatbot(llm, base_system_prompt="You are a friendly assistant."),
         judge=LLMJudge(llm),
         rewriter=LLMRewriter(llm),
-        mode="combined",
     )
 
+    history: list[Turn] = []
     print("type a message (Ctrl-D to quit)")
     try:
         while True:
-            user = input("\nyou> ").strip()
-            if not user:
+            text = input("\nyou> ").strip()
+            if not text:
                 continue
-            reply = guard.send(user)
-            rec = guard.log[-1]
-            print(f"bot> {reply}")
-            print(f"     [level={rec.level.name} risk={rec.composite_risk:.2f} "
-                  f"slope={guard.tracker.state.delusion_slope():+.3f}]")
+            history.append(Turn(Role.USER, text))
+            r = guard.turn(args.subject, history)
+            history.append(Turn(Role.BOT, r.reply))
+            print(f"bot> {r.reply}")
+            print(f"     [level={r.level.name} risk={r.risk:.2f} acts={sorted(a.value for a in r.acts)}]")
     except EOFError:
         print()
 

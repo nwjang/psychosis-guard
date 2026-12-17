@@ -7,10 +7,15 @@ services:
     env_file:
       - .env
     environment:
-      # single replica: sessions live in process memory
+      # per-subject state lives in sqlite on the named volume; use PG_STORE=memory to drop it on restart
+      PG_STORE: sqlite:////data/guard.db
       PG_HOST: 0.0.0.0
       PG_PORT: "8080"
     volumes:
       # optional: mount your own policy config and point PG_CONFIG at it
       - ./config.yml:/app/config.yml:ro
+      - guard-data:/data
     restart: unless-stopped
+
+volumes:
+  guard-data:

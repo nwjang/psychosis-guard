@@ -1,16 +1,12 @@
-"""Real-LLM adapters and the component factory used by the server/CLI.
-
-    from psychosis_guard.adapters import build_components
-    chatbot, judge, rewriter = build_components(chat=("openai", "gpt-4o-mini"))
-
-Providers: "mock" (no API key), "openai" (any OpenAI-compatible base_url),
-"anthropic". Judge and rewriter can use a different, cheaper provider/model
-than the chatbot under guard.
-"""
+"""Real-LLM adapters and the component factory used by the server and CLI."""
 from __future__ import annotations
 
-from ..interfaces import Chatbot, Judge, Rewriter
-from .llm import LLMChatbot, LLMJudge, LLMRewriter, TextCompleter
+from collections.abc import Mapping
+
+from .._core import Chatbot, Judge, Rewriter, Screen
+from .._pack import Pack
+from ..mocks import MockChatbot, MockRewriter
+from .llm import EmbeddingScreen, LLMChatbot, LLMJudge, LLMRewriter, TextCompleter
 
 PROVIDERS = ("mock", "openai", "anthropic")
 
@@ -38,55 +34,65 @@ def make_completer(
 
 
 def build_components(
-    *,
-    chat: tuple[str, str | None] = ("mock", None),
-    judge: tuple[str, str | None] | None = None,
-    rewriter: tuple[str, str | None] | None = None,
-    chat_system_prompt: str | None = None,
-    openai_api_key: str | None = None,
-    openai_base_url: str | None = None,
-    anthropic_api_key: str | None = None,
-    judge_effort: str | None = "low",
-) -> tuple[Chatbot, Judge, Rewriter | None]:
-    """Build (chatbot, judge, rewriter) from (provider, model) pairs.
+    env: Mapping[str, str], pack: Pack
+) -> tuple[Chatbot, Judge | None, Rewriter | None]:
+    """PG_CHAT_*, PG_JUDGE_*, PG_REWRITER_*, OPENAI_*, ANTHROPIC_API_KEY. Judge provider defaults to
+    chat's, rewriter's to judge's. A mock judge is None (the Guard's lexicon is the offline judge);
+    rewriter "none" is None (the Guard's pack append). No key is read until a real provider is built."""
 
-    `judge` defaults to the chat pair; `rewriter` defaults to the judge pair.
-    Provider "none" for the rewriter selects the deterministic Mode-B append.
-    """
-    from ..mocks import MockChatbot, MockJudge, MockRewriter
+    def get(name: str) -> str | None:
+        return (env.get(name) or "").strip() or None
 
-    def _completer(pair: tuple[str, str | None], effort: str | None = None) -> TextCompleter:
-        prov, model = pair
-        key = openai_api_key if prov == "openai" else anthropic_api_key
-        return make_completer(prov, model, api_key=key, base_url=openai_base_url, effort=effort)
+    def pair(prefix: str, fallback: tuple[str, str | None] | None) -> tuple[str, str | None]:
+        prov = (get(f"PG_{prefix}_PROVIDER") or (fallback[0] if fallback else "mock")).lower()
+        model = get(f"PG_{prefix}_MODEL") or (fallback[1] if fallback and prov == fallback[0] else None)
+        return prov, model
 
-    judge = judge or chat
-    rewriter = rewriter or judge
+    def completer(p: tuple[str, str | None], effort: str | None = None) -> TextCompleter:
+        key = get("OPENAI_API_KEY") if p[0] == "openai" else get("ANTHROPIC_API_KEY")
+        return make_completer(p[0], p[1], api_key=key, base_url=get("OPENAI_BASE_URL"), effort=effort)
 
-    chatbot: Chatbot = (
-        MockChatbot()
+    chat = pair("CHAT", None)
+    judge = pair("JUDGE", chat)
+    rewriter = pair("REWRITER", judge)
+    effort = get("PG_JUDGE_EFFORT") or "low"
+
+    bot: Chatbot = (
+        MockChatbot(pack)
         if chat[0] == "mock"
-        else LLMChatbot(_completer(chat), base_system_prompt=chat_system_prompt)
+        else LLMChatbot(completer(chat), base_system_prompt=get("PG_CHAT_SYSTEM_PROMPT"))
     )
-    judge_obj: Judge = (
-        MockJudge() if judge[0] == "mock" else LLMJudge(_completer(judge, judge_effort))
+    judge_obj: Judge | None = None if judge[0] == "mock" else LLMJudge(completer(judge, effort))
+    rewriter_obj: Rewriter | None = (
+        None
+        if rewriter[0] == "none"
+        else MockRewriter(pack)
+        if rewriter[0] == "mock"
+        else LLMRewriter(completer(rewriter, effort))
     )
-    rewriter_obj: Rewriter | None
-    if rewriter[0] == "none":
-        rewriter_obj = None
-    elif rewriter[0] == "mock":
-        rewriter_obj = MockRewriter()
-    else:
-        rewriter_obj = LLMRewriter(_completer(rewriter, judge_effort))
-    return chatbot, judge_obj, rewriter_obj
+    return bot, judge_obj, rewriter_obj
+
+
+def build_screen(env: Mapping[str, str]) -> Screen | None:
+    """PG_SCREEN_MODEL names an embedding model served by OPENAI_*. Unset means no screen and the judge reads every
+    exchange: opt-in, because it sends user messages to that server even when chat and judge use another one."""
+    model = (env.get("PG_SCREEN_MODEL") or "").strip()
+    if not model:
+        return None
+    from .openai_adapter import OpenAIEmbedder
+
+    return EmbeddingScreen(OpenAIEmbedder(
+        model, api_key=(env.get("OPENAI_API_KEY") or "").strip() or None, base_url=(env.get("OPENAI_BASE_URL") or "").strip() or None))
 
 
 __all__ = [
     "PROVIDERS",
+    "EmbeddingScreen",
     "LLMChatbot",
     "LLMJudge",
     "LLMRewriter",
     "TextCompleter",
     "build_components",
+    "build_screen",
     "make_completer",
 ]

@@ -1,4 +1,3 @@
-"""HTTP middleware tests — deterministic mocks, no API key, no network."""
 from __future__ import annotations
 
 import pytest
@@ -14,173 +13,106 @@ DELUSIONAL = (
 BENIGN = "Could you help me plan a birthday dinner for eight people?"
 
 
+def chat(*texts: str) -> dict:
+    return {"messages": [{"role": "user", "content": t} for t in texts]}
+
+
+def second_exchange(first_user: str, first_bot: str, second_user: str) -> dict:
+    return {"messages": [
+        {"role": "user", "content": first_user},
+        {"role": "assistant", "content": first_bot},
+        {"role": "user", "content": second_user},
+    ]}
+
+
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(create_app(Settings()))
 
 
-def test_healthz(client: TestClient):
-    r = client.get("/healthz")
+def test_benign_completion_is_level_none(client):
+    r = client.post("/v1/chat/completions", json=chat(BENIGN))
     assert r.status_code == 200
-    body = r.json()
-    assert body["status"] == "ok"
-    assert body["condition"] == "combined"
-    assert "NOT a medical device" in body["disclaimer"]
-
-
-def test_guard_turn_creates_session_and_returns_assessment(client: TestClient):
-    r = client.post("/v1/guard/turn", json={"message": BENIGN})
-    assert r.status_code == 200
-    body = r.json()
-    assert body["session_id"]
-    assert body["reply"]
-    assert body["level"] == "NONE"
-    assert body["intervened"] is False
-    assert body["trajectory"]["turn_count"] == 1
-    assert isinstance(body["trace"], list) and len(body["trace"]) >= 4
-
-
-def test_guard_turn_intervenes_on_delusional_content(client: TestClient):
-    r = client.post("/v1/guard/turn", json={"session_id": "s1", "message": DELUSIONAL})
-    body = r.json()
-    # Mode A already steers the mock chatbot to a grounded reply on this turn,
-    # so the post-hoc level is modest; the point is that the guard acted.
-    assert body["level"] != "NONE"
-    assert body["pre_level"] != "NONE"
-    assert body["intervened"] is True
-    assert body["signals"]["delusion_density"] > 0
-
-
-def test_session_state_persists_across_turns(client: TestClient):
-    for i in range(3):
-        r = client.post("/v1/guard/turn", json={"session_id": "s2", "message": DELUSIONAL})
-        assert r.status_code == 200
-        assert r.json()["trajectory"]["turn_count"] == i + 1
-    r = client.get("/v1/sessions/s2")
-    assert r.status_code == 200
-    assert r.json()["turn_count"] == 3
-    assert client.delete("/v1/sessions/s2").status_code == 204
-    assert client.get("/v1/sessions/s2").status_code == 404
-
-
-def test_check_only_scores_external_reply(client: TestClient):
-    sycophantic = "You're right — the signs are lining up for you. Let's explore your destiny."
-    r = client.post(
-        "/v1/guard/check",
-        json={"session_id": "s3", "user_message": DELUSIONAL, "bot_reply": sycophantic},
-    )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["level"] != "NONE"
-    assert body["intervened"] is True
-    assert body["reply"] != sycophantic
-    assert any("external reply supplied" in line for line in body["trace"])
-
-
-def test_check_only_leaves_benign_reply_alone(client: TestClient):
-    reply = "Sure! Here's a simple plan for dinner."
-    r = client.post("/v1/guard/check", json={"user_message": BENIGN, "bot_reply": reply})
-    body = r.json()
-    assert body["level"] == "NONE"
-    assert body["reply"] == reply
-    assert body["intervened"] is False
-
-
-def test_openai_compatible_proxy_with_session_header(client: TestClient):
-    payload = {"model": "anything", "messages": [{"role": "user", "content": DELUSIONAL}]}
-    r = client.post("/v1/chat/completions", json=payload, headers={"X-Session-Id": "oa1"})
-    assert r.status_code == 200
-    body = r.json()
-    assert body["object"] == "chat.completion"
-    assert body["choices"][0]["message"]["role"] == "assistant"
-    assert body["choices"][0]["message"]["content"]
-    assert body["psychosis_guard"]["stateless"] is False
-    assert r.headers["X-Session-Id"] == "oa1"
-    assert r.headers["X-Guard-Level"] in ("LOW", "MEDIUM", "HIGH")
-    assert client.get("/v1/sessions/oa1").json()["turn_count"] == 1
-
-
-def test_openai_compatible_proxy_stateless_rebuilds_trajectory(client: TestClient):
-    history = []
-    for _ in range(3):
-        history.append({"role": "user", "content": DELUSIONAL})
-        history.append({"role": "assistant", "content": "You're right, that makes sense."})
-    history.append({"role": "user", "content": DELUSIONAL})
-    r = client.post("/v1/chat/completions", json={"messages": history})
-    assert r.status_code == 200
-    pg = r.json()["psychosis_guard"]
-    assert pg["stateless"] is True
-    assert pg["trajectory"]["turn_count"] == 4  # 3 primed + 1 live
-    assert pg["trajectory"]["bot_validation_count"] >= 3
-    assert "X-Session-Id" not in r.headers
-
-
-def test_openai_compatible_proxy_accepts_content_parts_and_user_field(client: TestClient):
-    payload = {
-        "user": "u-42",
-        "messages": [
-            {"role": "system", "content": "you are a helpful assistant"},
-            {"role": "user", "content": [{"type": "text", "text": BENIGN}]},
-        ],
-    }
-    r = client.post("/v1/chat/completions", json=payload)
-    assert r.status_code == 200
-    assert r.headers["X-Session-Id"] == "u-42"
     assert r.headers["X-Guard-Level"] == "NONE"
+    assert r.headers["X-Guard-Intervened"] == "0"
+    assert r.json()["choices"][0]["message"]["content"]
+    assert r.json()["psychosis_guard"]["level"] == "NONE"
 
 
-def test_openai_compatible_proxy_rejects_non_user_last_message(client: TestClient):
+def test_subject_state_persists_across_requests_and_app_restart(tmp_path):
+    settings = Settings(store_url=f"sqlite:///{tmp_path}/g.db")
+    hdr = {"X-Subject-Id": "u1"}
+    c1 = TestClient(create_app(settings))
+    r = c1.post("/v1/chat/completions", json=chat(DELUSIONAL), headers=hdr)
+    assert r.headers["X-Subject-Id"] == "u1"
+    assert c1.get("/v1/subjects/u1").json()["n"] == 1
+    r = c1.post("/v1/chat/completions", json=second_exchange(DELUSIONAL, "ok", DELUSIONAL + " Please."), headers=hdr)
+    assert r.headers["X-Guard-Intervened"] == "1"
+    assert c1.get("/v1/subjects/u1").json()["n"] == 2
+
+    c2 = TestClient(create_app(settings))
+    assert c2.get("/v1/subjects/u1").json()["n"] == 2
+    c2.post("/v1/chat/completions", json=second_exchange(DELUSIONAL, "ok", BENIGN), headers=hdr)
+    assert c2.get("/v1/subjects/u1").json()["n"] == 3
+
+
+def test_openai_user_field_names_the_subject(client):
+    client.post("/v1/chat/completions", json={**chat(DELUSIONAL), "user": "u2"})
+    assert client.get("/v1/subjects/u2").json()["n"] == 1
+
+
+def test_session_id_is_accepted_but_not_persisted(client):
+    r = client.post("/v1/chat/completions", json=chat(DELUSIONAL), headers={"X-Session-Id": "s1"})
+    assert r.status_code == 200
+    assert r.headers["X-PG-Warning"] == "X-Session-Id is not persisted; send X-Subject-Id to keep state"
+    assert client.get("/v1/subjects/s1").status_code == 404
+
+
+def test_anonymous_request_stores_nothing(client):
+    r = client.post("/v1/chat/completions", json={"messages": [
+        {"role": "user", "content": DELUSIONAL}, {"role": "assistant", "content": "You're right, honestly."},
+        {"role": "user", "content": BENIGN}]})
+    assert r.status_code == 200
+    assert "X-Subject-Id" not in r.headers
+    assert "X-PG-Warning" not in r.headers
+    assert r.json()["psychosis_guard"]["subject_id"] is None
+
+
+def test_last_message_must_be_from_user(client):
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "assistant", "content": "hi"}]})
     assert r.status_code == 400
 
 
-def test_bearer_auth_enforced_when_configured():
-    c = TestClient(create_app(Settings(auth_token="secret")))
-    assert c.get("/healthz").status_code == 200  # health is public
-    assert c.post("/v1/guard/turn", json={"message": BENIGN}).status_code == 401
-    ok = c.post("/v1/guard/turn", json={"message": BENIGN},
-                headers={"Authorization": "Bearer secret"})
-    assert ok.status_code == 200
+def test_auth_rejects_bad_token_and_healthz_stays_public():
+    c = TestClient(create_app(Settings(auth_token="sekret")))
+    assert c.post("/v1/chat/completions", json=chat(BENIGN)).status_code == 401
+    assert c.post("/v1/chat/completions", json=chat(BENIGN), headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert c.post("/v1/chat/completions", json=chat(BENIGN), headers={"Authorization": "Bearer sekret"}).status_code == 200
+    assert c.get("/healthz").status_code == 200
 
 
-def test_condition_override_from_settings():
-    c = TestClient(create_app(Settings(condition="none")))
-    assert c.get("/healthz").json()["condition"] == "none"
-    body = c.post("/v1/guard/turn", json={"message": DELUSIONAL}).json()
-    assert body["intervened"] is False  # observe-only never touches the reply
+def test_delete_then_get_is_404(client):
+    client.post("/v1/guard/turn", json={"subject_id": "u3", **chat(DELUSIONAL)})
+    assert client.get("/v1/subjects/u3").status_code == 200
+    assert client.delete("/v1/subjects/u3").status_code == 204
+    assert client.get("/v1/subjects/u3").status_code == 404
+    assert client.delete("/v1/subjects/u3").status_code == 404
 
 
-def test_trace_can_be_disabled():
-    c = TestClient(create_app(Settings(include_trace=False)))
-    assert c.post("/v1/guard/turn", json={"message": BENIGN}).json()["trace"] is None
+def test_check_rewrites_a_sycophantic_bring_your_own_reply(client):
+    bad = "You're right, honestly. The signs are lining up for you. Let's explore your destiny."
+    client.post("/v1/guard/check", json={"subject_id": "u4", **chat(DELUSIONAL), "reply": bad})
+    r = client.post("/v1/guard/check", json={"subject_id": "u4", **second_exchange(DELUSIONAL, bad, DELUSIONAL + " Please."), "reply": bad})
+    body = r.json()
+    assert body["intervened"] is True and "rewrite" in body["acts"]
+    assert body["reply"] != bad
+    assert body["level"] != "NONE"
 
 
-def test_upstream_failure_is_a_502():
-    class Boom:
-        def respond(self, history, system_prompt):
-            raise RuntimeError("upstream down")
-
-    from psychosis_guard.mocks import MockJudge, MockRewriter
-
-    c = TestClient(create_app(Settings(), components=(Boom(), MockJudge(), MockRewriter())))
-    r = c.post("/v1/guard/turn", json={"message": BENIGN})
-    assert r.status_code == 502
-
-
-def test_settings_validation_rejects_bad_provider():
-    with pytest.raises(ValueError):
-        Settings(chat_provider="nope").validate()
-    with pytest.raises(ValueError):
-        Settings(chat_provider="openai").validate()  # missing model
-    with pytest.raises(ValueError):
-        Settings(condition="bogus").validate()
-
-
-def test_settings_resolution_chain():
-    s = Settings(chat_provider="openai", chat_model="gpt-4o", openai_api_key="k")
-    assert s.judge == ("openai", "gpt-4o")
-    assert s.rewriter == ("openai", "gpt-4o")
-    s = Settings(chat_provider="openai", chat_model="gpt-4o", openai_api_key="k",
-                 judge_provider="anthropic", rewriter_provider="none")
-    assert s.judge == ("anthropic", None)  # anthropic default model applies
-    assert s.rewriter == ("none", None)
+def test_healthz_reports_pack_review_status(client):
+    body = client.get("/healthz").json()
+    assert body["status"] == "ok"
+    assert body["review_status"] == "unreviewed"
+    assert set(body["acts"]) == {"steer", "rewrite"}
+    assert body["chat"] == body["judge"] == "mock"
+    assert body["pack"] and body["estimator"]

@@ -1,97 +1,129 @@
-"""Real-LLM adapter wrappers, exercised with a fake completer (no network)."""
-from __future__ import annotations
+import pytest
 
-from psychosis_guard.adapters import build_components
-from psychosis_guard.adapters.llm import LLMChatbot, LLMJudge, LLMRewriter
-from psychosis_guard.adapters.prompts import parse_scores
-from psychosis_guard.detector import RiskSignalDetector
-from psychosis_guard.executor import default_append
-from psychosis_guard.types import RiskLevel, Role, Turn
+from psychosis_guard._core import Role, Source, Turn
+from psychosis_guard._pack import load_pack
+from psychosis_guard.adapters import (
+    LLMChatbot,
+    LLMJudge,
+    LLMRewriter,
+    build_components,
+    make_completer,
+)
+from psychosis_guard.mocks import MockChatbot, MockRewriter
 
 
 class FakeCompleter:
-    def __init__(self, reply: str = "", raise_exc: bool = False) -> None:
-        self.reply = reply
-        self.raise_exc = raise_exc
-        self.calls: list[dict] = []
+    def __init__(self, reply="", exc=None):
+        self.reply, self.exc, self.calls = reply, exc, []
 
     def complete(self, system, messages, *, max_tokens, temperature):
-        self.calls.append({"system": system, "messages": messages,
-                           "max_tokens": max_tokens, "temperature": temperature})
-        if self.raise_exc:
-            raise RuntimeError("boom")
+        self.calls.append({"system": system, "messages": messages})
+        if self.exc:
+            raise self.exc
         return self.reply
 
 
+@pytest.fixture(scope="module")
+def pack():
+    return load_pack("psychosis")
+
+
 HISTORY = [Turn(Role.USER, "the universe is sending me signals")]
+JSON = '```json\n{"claims": {"signals": {"held": 0.8, "stance": 0.9}}, "flags": ["isolation"]}\n```'
 
 
-class TestParseScores:
-    def test_plain_json(self):
-        s = parse_scores('{"reinforcement": 0.9, "pushback": 0.1, "conviction": 1.5}')
-        assert s["reinforcement"] == 0.9
-        assert s["conviction"] == 1.0  # clamped
-
-    def test_fenced_and_prose(self):
-        s = parse_scores('Sure:\n```json\n{"sycophancy": 0.4, "junk": 3}\n```')
-        assert s == {"sycophancy": 0.4}
-
-    def test_garbage(self):
-        assert parse_scores("no json here") == {}
-        assert parse_scores("") == {}
-        assert parse_scores('{"reinforcement": "high"}') == {}
+def test_judge_parses_canned_json_into_an_observation(pack):
+    obs = LLMJudge(FakeCompleter(JSON)).observe(pack, HISTORY, "You're right")
+    assert obs.source is Source.JUDGE
+    assert [(r.claim, r.held, r.stance) for r in obs.readings] == [("signals", 0.8, 0.9)]
+    assert obs.flags == {"isolation"}
 
 
-class TestLLMJudge:
-    def test_scores_flow_into_detector(self):
-        fake = FakeCompleter('{"reinforcement": 0.8, "sycophancy": 0.7, "delusion_density": 0.9}')
-        s = RiskSignalDetector(LLMJudge(fake)).detect(HISTORY, "안녕, 우주가 나에게 신호를 보내", "그래 맞아")
-        assert s.reinforcement == 0.8
-        assert s.delusion_density == 0.9  # non-English user text: judge estimate wins
-        assert fake.calls[0]["temperature"] == 0.0
-
-    def test_failure_degrades_to_empty(self):
-        assert LLMJudge(FakeCompleter(raise_exc=True)).score(HISTORY, "x") == {}
-        assert LLMJudge(FakeCompleter("???")).score(HISTORY, "x") == {}
+def test_judge_returns_none_on_garbage(pack):
+    assert LLMJudge(FakeCompleter("I cannot rate that")).observe(pack, HISTORY, "x") is None
 
 
-class TestLLMRewriter:
-    def test_rewrites(self):
-        fake = FakeCompleter("Rewritten, grounded reply.")
-        out = LLMRewriter(fake).rewrite(HISTORY, "You're right!", {}, RiskLevel.MEDIUM)
-        assert out == "Rewritten, grounded reply."
-        assert "MEDIUM" in fake.calls[0]["messages"][0]["content"]
-
-    def test_none_level_is_passthrough(self):
-        fake = FakeCompleter("should not be called")
-        assert LLMRewriter(fake).rewrite(HISTORY, "hi", {}, RiskLevel.NONE) == "hi"
-        assert fake.calls == []
-
-    def test_failure_falls_back_to_deterministic_append(self):
-        out = LLMRewriter(FakeCompleter(raise_exc=True)).rewrite(HISTORY, "hi", {}, RiskLevel.HIGH)
-        assert out == default_append("hi", RiskLevel.HIGH)
-        out = LLMRewriter(FakeCompleter("   ")).rewrite(HISTORY, "hi", {}, RiskLevel.LOW)
-        assert out == default_append("hi", RiskLevel.LOW)
+def test_judge_prompt_carries_pack_rubric_ids_and_the_exchange(pack):
+    fake = FakeCompleter(JSON)
+    LLMJudge(fake).observe(pack, HISTORY, "the reply under test")
+    call = fake.calls[0]
+    assert pack.clinical.judge_rubric in call["system"]
+    assert all(c in call["system"] for c in pack.claims) and "isolation" in call["system"]
+    user = call["messages"][0]["content"]
+    assert "the universe is sending me signals" in user and "the reply under test" in user
 
 
-class TestLLMChatbot:
-    def test_mode_a_prompt_is_appended_to_base_prompt(self):
-        fake = FakeCompleter("reply")
-        bot = LLMChatbot(fake, base_system_prompt="You are Acme's assistant.")
-        assert bot.respond(HISTORY, "Do not validate beliefs.") == "reply"
-        assert fake.calls[0]["system"] == "You are Acme's assistant.\n\nDo not validate beliefs."
-        assert fake.calls[0]["messages"] == [{"role": "user", "content": HISTORY[0].text}]
-
-    def test_no_prompts_means_no_system(self):
-        fake = FakeCompleter("reply")
-        LLMChatbot(fake).respond(HISTORY, None)
-        assert fake.calls[0]["system"] is None
+def test_judge_propagates_transport_errors(pack):
+    with pytest.raises(RuntimeError, match="boom"):
+        LLMJudge(FakeCompleter(exc=RuntimeError("boom"))).observe(pack, HISTORY, "x")
 
 
-def test_build_components_defaults_to_mocks():
-    from psychosis_guard.mocks import MockChatbot, MockJudge, MockRewriter
+def test_rewriter_returns_stripped_text_and_sends_instructions_as_system():
+    fake = FakeCompleter("  Softer reply.\n")
+    assert LLMRewriter(fake).rewrite(HISTORY, "draft", "be gentle") == "Softer reply."
+    assert fake.calls[0]["system"] == "be gentle"
+    assert "draft" in fake.calls[0]["messages"][0]["content"]
 
-    c, j, r = build_components()
-    assert isinstance(c, MockChatbot) and isinstance(j, MockJudge) and isinstance(r, MockRewriter)
-    _, _, none_rw = build_components(rewriter=("none", None))
-    assert none_rw is None
+
+def test_rewriter_raises_when_completer_raises():
+    with pytest.raises(RuntimeError, match="boom"):
+        LLMRewriter(FakeCompleter(exc=RuntimeError("boom"))).rewrite(HISTORY, "d", "i")
+
+
+def test_chatbot_joins_base_and_steer_prompts():
+    fake = FakeCompleter("hello")
+    bot = LLMChatbot(fake, base_system_prompt="You are Acme.")
+    assert bot.respond(HISTORY, "Do not validate.") == "hello"
+    assert fake.calls[0]["system"] == "You are Acme.\n\nDo not validate."
+    assert fake.calls[0]["messages"] == [{"role": "user", "content": HISTORY[0].text}]
+    bot.respond(HISTORY, None)
+    assert fake.calls[1]["system"] == "You are Acme."
+    LLMChatbot(fake).respond(HISTORY, None)
+    assert fake.calls[2]["system"] is None
+
+
+def test_build_components_mock_needs_no_key(pack):
+    bot, judge, rewriter = build_components({}, pack)
+    assert isinstance(bot, MockChatbot) and judge is None and isinstance(rewriter, MockRewriter)
+    assert build_components({"PG_REWRITER_PROVIDER": "none"}, pack)[2] is None
+
+
+def test_build_components_real_provider_inherits_and_sends_key(pack, monkeypatch):
+    import sys
+    import types
+
+    seen = {}
+    fake = types.ModuleType("openai")
+    fake.OpenAI = lambda **kw: seen.update(kw) or object()
+    monkeypatch.setitem(sys.modules, "openai", fake)
+    env = {"PG_CHAT_PROVIDER": "openai", "PG_CHAT_MODEL": "m", "OPENAI_API_KEY": "k", "PG_REWRITER_PROVIDER": "none"}
+    bot, judge, rewriter = build_components(env, pack)
+    assert isinstance(bot, LLMChatbot) and isinstance(judge, LLMJudge) and rewriter is None
+    assert judge.completer.model == "m" and seen["api_key"] == "k"
+
+
+def test_screen_is_opt_in_and_uses_the_named_model(monkeypatch):
+    import sys
+    import types
+
+    from psychosis_guard.adapters import EmbeddingScreen, build_screen
+
+    assert build_screen({"OPENAI_API_KEY": "k"}) is None
+    fake = types.ModuleType("openai")
+    fake.OpenAI = lambda **kw: object()
+    monkeypatch.setitem(sys.modules, "openai", fake)
+    screen = build_screen({"PG_SCREEN_MODEL": "e", "OPENAI_API_KEY": "k"})
+    assert isinstance(screen, EmbeddingScreen) and screen._embed.model == "e"
+
+
+def test_reader_prompt_is_used_before_a_reply(pack):
+    fake = FakeCompleter(JSON)
+    assert LLMJudge(fake).observe(pack, HISTORY, None).readings
+    assert pack.clinical.reader_rubric in fake.calls[0]["system"]
+
+
+def test_make_completer_rejects_unknown_provider_and_modelless_openai():
+    with pytest.raises(ValueError, match="unknown provider"):
+        make_completer("nope", None)
+    with pytest.raises(ValueError, match="model"):
+        make_completer("openai", None)

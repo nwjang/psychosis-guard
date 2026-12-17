@@ -19,6 +19,7 @@ class OpenAICompleter:
         base_url: str | None = None,
         client: Any | None = None,
         timeout: float = 60.0,
+        max_retries: int = 8,
         extra_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if client is None:
@@ -29,7 +30,7 @@ class OpenAICompleter:
                     "OpenAI backend requires the 'openai' package: "
                     "pip install 'psychosis-guard[openai]'"
                 ) from e
-            client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+            client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries)
         self.client = client
         self.model = model
         self.extra_kwargs = extra_kwargs or {}
@@ -53,3 +54,18 @@ class OpenAICompleter:
         choice = resp.choices[0] if resp.choices else None
         content = choice.message.content if choice and choice.message else None
         return content or ""
+
+
+class OpenAIEmbedder:
+    """texts to vectors, for `EmbeddingScreen`."""
+
+    def __init__(
+        self, model: str = "text-embedding-3-small", *, api_key: str | None = None, base_url: str | None = None, timeout: float = 5.0
+    ) -> None:
+        from openai import OpenAI
+
+        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=1)
+        self.model = model
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        return [d.embedding for d in self.client.embeddings.create(model=self.model, input=texts).data]

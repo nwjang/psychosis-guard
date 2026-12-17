@@ -15,14 +15,14 @@ COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 RUN pip install ".[server,openai,anthropic]"
 
-# default policy config (override by mounting a file and setting PG_CONFIG)
+# default config (override by mounting a file and setting PG_CONFIG)
 COPY config.yml /app/config.yml
 ENV PG_CONFIG=/app/config.yml \
     PG_HOST=0.0.0.0 \
     PG_PORT=8080
 
-# run as non-root
-RUN useradd --create-home --uid 10001 guard
+# run as non-root; /data holds the sqlite store when PG_STORE points there
+RUN useradd --create-home --uid 10001 guard && mkdir /data && chown guard /data
 USER guard
 
 EXPOSE 8080
