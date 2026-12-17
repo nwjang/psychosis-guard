@@ -1,0 +1,13 @@
+# Local runs stay local. Only the files behind the published numbers are committed.
+results/*
+!results/bench/
+results/bench/*
+!results/bench/holdout_*
+!results/bench/holdout2_*
+!results/decisions.tsv
+!results/final.log
+!results/final_R.log
+!results/FROZEN_N.sha256
+!results/HOLDOUT2.sha256
+!results/benign.json
+!results/latency.json
