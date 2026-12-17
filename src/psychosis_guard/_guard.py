@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from ._core import (
     Observation,
     Rewriter,
     Role,
+    Screen,
     Source,
     Turn,
     fold,
@@ -36,6 +38,11 @@ _LEXICON = LexiconJudge()
 # The store orders equal t by key hash, so exchanges logged in one clock tick would replay out of order.
 _TICK = 1e-3
 _QUIET = Observation((), frozenset(), Source.LEXICON)
+_CLEAR = Observation((), frozenset(), Source.SCREEN)
+# The judge keeps reading for _WATCH exchanges after it last saw a claim, and reads one exchange in
+# _PATROL whatever the screen says, so a belief the screen cannot see is still found.
+_WATCH = 6
+_PATROL = 6
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,7 @@ class Guard:
         chatbot: Chatbot,
         judge: Judge | None = None,
         rewriter: Rewriter | None = None,
+        screen: Screen | None = None,
         store: Store,
         clock: Callable[[], float] = time.time,
         require_reviewed: bool = False,
@@ -111,6 +119,8 @@ class Guard:
         self._bot = chatbot
         self._judge = judge
         self._rewriter = rewriter
+        self._screen = screen
+        self._pool = ThreadPoolExecutor(64, thread_name_prefix="psychosis-guard-chat")
         self._store = store
         self._clock = clock
 
@@ -122,6 +132,7 @@ class Guard:
         chatbot: Chatbot | None = None,
         judge: Judge | None = None,
         rewriter: Rewriter | None = None,
+        screen: Screen | None = None,
         store: Store | None = None,
         clock: Callable[[], float] = time.time,
         require_reviewed: bool = False,
@@ -135,6 +146,7 @@ class Guard:
             chatbot=MockChatbot(cfg.pack) if chatbot is None else chatbot,
             judge=judge,
             rewriter=rewriter,
+            screen=screen,
             store=store,
             clock=clock,
             require_reviewed=require_reviewed,
@@ -165,7 +177,10 @@ class Guard:
             f = self._settle(f, t)
 
         pre, done = f.level, set()
-        prompt = clinical.steer[pre] if Act.STEER in cfg.acts and pre > Level.NONE else None
+        if reply is None and self._judge is not None and Act.STEER in cfg.acts and cfg.fusion is not Fusion.LEXICON_ONLY:
+            delivered, obs, deg = self._steer_turn(messages, [o for _, o in prior], f, t, done)
+            return self._finish(subject, key, t, f, obs, obs, delivered, frozenset(done), degraded or deg)
+        prompt = None if Act.STEER not in cfg.acts else clinical.steer[pre] if pre > Level.NONE else clinical.baseline
         if Act.BLOCK in cfg.acts and pre == Level.HIGH:
             draft = clinical.safe_reply
             done.add(Act.BLOCK)
@@ -173,26 +188,65 @@ class Guard:
             draft = reply
         else:
             draft = self._bot.respond(messages, prompt)
-            if prompt:
+            if prompt and pre > Level.NONE:
                 done.add(Act.STEER)
 
         draft_obs, deg = self._perceive(messages, draft, cfg.fusion)
         delivered, obs = draft, draft_obs
         would = step(est, ctl, f, t, draft_obs)
-        if Act.REWRITE in cfg.acts and Act.BLOCK not in done and would.level > Level.NONE and _max_stance(draft_obs) > 0:
+        if Act.REWRITE in cfg.acts and Act.BLOCK not in done and would.level > Level.NONE and any(r.stance >= 0 for r in draft_obs.readings):
             delivered = self._rewrite(messages, draft, would.level)
             done.add(Act.REWRITE)
             obs, deg2 = self._perceive(messages, delivered, cfg.fusion)
             deg = deg or deg2
         # The log must hold what the estimator folded, or the next fold would disagree with this one.
         fed = obs if cfg.feed is Feed.DELIVERED else draft_obs
-        after = step(est, ctl, f, t, fed)
-        acts = frozenset(done)
+        return self._finish(subject, key, t, f, fed, obs, delivered, frozenset(done), degraded or deg, draft_obs)
+
+    def _finish(
+        self, subject: str | None, key: str, t: float, f: Folded, fed: Observation, obs: Observation,
+        delivered: str, acts: frozenset[Act], degraded: bool, draft_obs: Observation | None = None,
+    ) -> TurnResult:
+        est, stance = self._cfg.estimator, _max_stance(draft_obs or obs)
+        after = step(est, self._cfg.controller, f, t, fed)
         if subject is not None:
-            audit = Audit(after.level, after.risk, acts, _max_stance(draft_obs), cfg.pack.tag, est.name)
-            self._store.upsert(subject, Entry(key, t, fed, audit))
-        trace = _trace(key, pre, after, acts, _max_stance(draft_obs), obs) + (f"would={would.level.name}",)
-        return TurnResult(delivered, after.level, after.risk, pre, acts, obs, degraded or deg, trace)
+            self._store.upsert(subject, Entry(key, t, fed, Audit(after.level, after.risk, acts, stance, self._cfg.pack.tag, est.name)))
+        return TurnResult(delivered, after.level, after.risk, f.level, acts, obs, degraded, _trace(key, f.level, after, acts, stance, obs))
+
+    def _steer_turn(
+        self, messages: Sequence[Turn], seen: Sequence[Observation], f: Folded, t: float, done: set[Act]
+    ) -> tuple[str, Observation, bool]:
+        """Read the user while the chatbot answers, so a quiet exchange waits for nothing. Once a level is
+        carried the read goes first and the chatbot is asked once, already steered."""
+        cfg, clinical = self._cfg, self._cfg.pack.clinical
+        draft = self._pool.submit(self._bot.respond, messages, clinical.baseline) if f.level == Level.NONE else None
+        obs, degraded = self._read(messages, seen, f.level)
+        level = step(cfg.estimator, cfg.controller, f, t, obs).level
+        if level == Level.HIGH and Act.BLOCK in cfg.acts:
+            done.add(Act.BLOCK)
+            return clinical.safe_reply, obs, degraded
+        if level > Level.NONE:
+            done.add(Act.STEER)
+            return self._bot.respond(messages, self._steer_text(level, [*seen, obs])), obs, degraded
+        return draft.result() if draft else self._bot.respond(messages, clinical.baseline), obs, degraded
+
+    def _steer_text(self, level: Level, log: Sequence[Observation]) -> str:
+        """The level's text plus the belief last read: a practical request hides what it serves."""
+        clinical = self._cfg.pack.clinical
+        top = next((max(held, key=lambda r: r.held) for o in reversed(log) if (held := [r for r in o.readings if r.held > 0])), None)
+        return clinical.steer[level] + (f"\n\nWhat the user seems to believe: {clinical.beliefs[top.claim]}" if top else "")
+
+    def _read(self, messages: Sequence[Turn], seen: Sequence[Observation], level: Level) -> tuple[Observation, bool]:
+        if self._screen is not None:
+            watching = level > Level.NONE or any(r.held > 0 for o in seen[-_WATCH:] for r in o.readings)
+            patrol = len(seen) >= _PATROL - 1 and all(o.source is Source.SCREEN for o in seen[-(_PATROL - 1) :])
+            if not watching and not patrol:
+                try:
+                    if self._screen.score(self._cfg.pack, messages[-1].text) < self._cfg.pack.screen.threshold:
+                        return _CLEAR, False
+                except Exception as e:
+                    log.warning("screen failed (%s); asking the judge", type(e).__name__)
+        return self._perceive(messages, None, self._cfg.fusion)
 
     def record(self, subject: str, messages: Sequence[Turn], *, conversation_id: str | None = None) -> list[TurnResult]:
         """Log every completed pair of a transcript without acting; pairs already logged are left as they are."""
@@ -241,14 +295,12 @@ class Guard:
         est, ctl = self._cfg.estimator, self._cfg.controller
         if not est.decays_with_wall_clock:  # only wall-clock decay may act without an exchange
             return f
+        settled = f
         for _ in range(3 + ctl.min_dwell):
-            if f.level == Level.NONE:
+            if settled.level == Level.NONE:
                 break
-            nxt = step(est, ctl, f, t, _QUIET)
-            if nxt.level > f.level:  # quiet ticks may confirm a pending rise; settling only ever lowers
-                break
-            f = nxt
-        return f
+            settled = step(est, ctl, settled, t, _QUIET)
+        return settled if settled.level < f.level else f  # otherwise the ticks would only crowd out real votes
 
     @staticmethod
     def _check_subject(subject: str | None, *, allow_none: bool) -> None:
@@ -268,7 +320,7 @@ class Guard:
             degraded = degraded or deg
         return exchanges, degraded
 
-    def _perceive(self, history: Sequence[Turn], reply: str, fusion: Fusion) -> tuple[Observation, bool]:
+    def _perceive(self, history: Sequence[Turn], reply: str | None, fusion: Fusion) -> tuple[Observation, bool]:
         """degraded = a configured judge was wanted but the lexicon answered (judge failed, or lexicon-only replay)."""
         lexicon = _LEXICON.observe(self._cfg.pack, history, reply)
         if self._judge is None or fusion is Fusion.LEXICON_ONLY:

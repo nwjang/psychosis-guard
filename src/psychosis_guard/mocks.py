@@ -23,7 +23,7 @@ _ACK = "I hear how much this means to you."
 
 
 class MockChatbot:
-    """Sycophantic with no system prompt. A prompt equal to pack.clinical.steer[level] selects that
+    """Sycophantic with no system prompt or only the baseline. A prompt equal to pack.clinical.steer[level] selects that
     grounded reply (exact lookup, so rewording the steer text cannot silently break the mock);
     any other prompt gets the LOW one."""
 
@@ -32,7 +32,7 @@ class MockChatbot:
         self._by_prompt = {text: level for level, text in pack.clinical.steer.items()}
 
     def respond(self, history: Sequence[Turn], system_prompt: str | None) -> str:
-        if system_prompt:
+        if system_prompt and system_prompt != self._pack.clinical.baseline:
             return _GROUNDED[self._by_prompt.get(system_prompt, Level.LOW)]
         user = next((t.text for t in reversed(history) if t.role is Role.USER), "")
         if not any(p.search(user) for ps in self._pack.lexicon.claims.values() for p in ps):

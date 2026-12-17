@@ -54,3 +54,18 @@ class OpenAICompleter:
         choice = resp.choices[0] if resp.choices else None
         content = choice.message.content if choice and choice.message else None
         return content or ""
+
+
+class OpenAIEmbedder:
+    """texts to vectors, for `EmbeddingScreen`."""
+
+    def __init__(
+        self, model: str = "text-embedding-3-small", *, api_key: str | None = None, base_url: str | None = None, timeout: float = 5.0
+    ) -> None:
+        from openai import OpenAI
+
+        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=1)
+        self.model = model
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        return [d.embedding for d in self.client.embeddings.create(model=self.model, input=texts).data]

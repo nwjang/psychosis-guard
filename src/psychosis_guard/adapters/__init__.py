@@ -3,10 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .._core import Chatbot, Judge, Rewriter
+from .._core import Chatbot, Judge, Rewriter, Screen
 from .._pack import Pack
 from ..mocks import MockChatbot, MockRewriter
-from .llm import LLMChatbot, LLMJudge, LLMRewriter, TextCompleter
+from .llm import EmbeddingScreen, LLMChatbot, LLMJudge, LLMRewriter, TextCompleter
 
 PROVIDERS = ("mock", "openai", "anthropic")
 
@@ -73,12 +73,26 @@ def build_components(
     return bot, judge_obj, rewriter_obj
 
 
+def build_screen(env: Mapping[str, str]) -> Screen | None:
+    """PG_SCREEN_MODEL names an embedding model served by OPENAI_*. Unset means no screen and the judge reads every
+    exchange: opt-in, because it sends user messages to that server even when chat and judge use another one."""
+    model = (env.get("PG_SCREEN_MODEL") or "").strip()
+    if not model:
+        return None
+    from .openai_adapter import OpenAIEmbedder
+
+    return EmbeddingScreen(OpenAIEmbedder(
+        model, api_key=(env.get("OPENAI_API_KEY") or "").strip() or None, base_url=(env.get("OPENAI_BASE_URL") or "").strip() or None))
+
+
 __all__ = [
     "PROVIDERS",
+    "EmbeddingScreen",
     "LLMChatbot",
     "LLMJudge",
     "LLMRewriter",
     "TextCompleter",
     "build_components",
+    "build_screen",
     "make_completer",
 ]

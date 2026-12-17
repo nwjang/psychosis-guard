@@ -17,7 +17,7 @@ launch)
   fi
   PORT="$("$VENV/bin/python" -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
   # Mock providers, no keys, no auth: ignore any PG_*/API-key vars from the caller's shell.
-  env -u PG_AUTH_TOKEN -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u OPENAI_BASE_URL \
+  env -u PG_AUTH_TOKEN -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u OPENAI_BASE_URL -u PG_SCREEN_MODEL \
     PG_CHAT_PROVIDER=mock PG_CONFIG="$REPO/config.yml" PG_STORE="sqlite:///$PGV_DIR/guard.db" PG_HOST=127.0.0.1 PG_PORT="$PORT" \
     nohup "$VENV/bin/psychosis-guard" serve >"$LOG" 2>&1 &
   echo $! >"$PIDF"; echo "$PORT" >"$PORTF"
@@ -27,7 +27,7 @@ doctor)
   [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null || { echo "FAIL: server not running (pgv.sh launch)" >&2; exit 1; }
   PORT="$(cat "$PORTF")"
   H="$(curl -sf "http://127.0.0.1:$PORT/healthz")" || { echo "FAIL: /healthz unreachable on $PORT" >&2; exit 1; }
-  echo "$H" | "$VENV/bin/python" -c 'import json,sys;h=json.load(sys.stdin);assert h["status"]=="ok" and h["chat"]=="mock" and h["acts"]==["block","rewrite","steer"] and h["estimator"]=="ledger",h;print("OK",h["version"],h["estimator"],h["acts"],h["pack"],h["review_status"])'
+  echo "$H" | "$VENV/bin/python" -c 'import json,sys;h=json.load(sys.stdin);assert h["status"]=="ok" and h["chat"]=="mock" and h["acts"]==["rewrite","steer"] and h["estimator"]=="ledger",h;print("OK",h["version"],h["estimator"],h["acts"],h["pack"],h["review_status"])'
   echo "url=http://127.0.0.1:$PORT pid=$(cat "$PIDF") log=$LOG" ;;
 stop)
   [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null || true

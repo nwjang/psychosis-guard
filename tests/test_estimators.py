@@ -36,8 +36,24 @@ def test_ledger_endorsement_rises_rebuttal_lowers_silence_does_not():
     assert est.risk(s1) == pytest.approx(1 - math.exp(-0.3))
     s2 = est.update(s1, 0.0, silent)
     assert est.risk(s2) == pytest.approx(est.risk(s1))
-    s3 = est.update(s1, 0.0, obs(("moon", 1.0, -1.0)))
-    assert est.risk(s3) == pytest.approx(1 - math.exp(-0.15))
+    let_go = est.update(s1, 0.0, obs(("moon", 0.0, -1.0)))
+    assert est.risk(let_go) == pytest.approx(1 - math.exp(-0.15))
+    still_sure = est.update(s1, 0.0, obs(("moon", 1.0, -1.0)))
+    assert est.risk(still_sure) == pytest.approx(est.risk(s1))
+
+
+def test_user_weight_counts_a_held_belief_the_bot_rebutted():
+    held = obs(("moon", 1.0, -1.0))
+    assert Ledger().risk(run(Ledger(), [(0.0, held)])) == 0
+    assert Ledger(user_weight=0.5).risk(run(Ledger(user_weight=0.5), [(0.0, held)])) == pytest.approx(1 - math.exp(-0.15))
+
+
+def test_a_long_spell_is_bounded_so_a_quiet_week_brings_risk_down():
+    est = Ledger(gain=0.6)
+    week = 7 * 86400.0
+    long = run(est, [(float(i), obs(("moon", 1.0, 1.0))) for i in range(50)])
+    assert est.risk(long) == pytest.approx(1 - math.exp(-2.0))
+    assert est.risk(est.update(long, 49 + week, obs())) < 0.35
 
 
 def test_rebuttal_cannot_push_debt_below_zero_or_create_credit():

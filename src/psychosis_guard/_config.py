@@ -36,7 +36,7 @@ _TOP = {"pack", "act", "estimator", "controller", "perception", "store"}
 _LEGACY = (
     "the 0.x top-level 'condition:' key is gone, use 'act:' and 'estimator:' instead "
     "(none / detect-only: act: []; single-turn-filter: estimator: {kind: turn_local}; "
-    "A: act: [steer, block]; B: act: [rewrite, block]; combined: act: [steer, rewrite, block], the default)"
+    "A: act: [steer, block]; B: act: [rewrite, block]; combined: act: [steer, rewrite, block])"
 )
 
 
@@ -64,8 +64,8 @@ def _estimator(raw: Any, pack: Pack) -> Estimator:
     if kind not in ESTIMATORS:
         raise ValueError(f"config estimator.kind: {kind!r} is not one of {sorted(ESTIMATORS)}")
     if kind != base.get("kind"):
-        # pack params belong to the pack's own kind; flag_weights is the only one every kind shares
-        base = {"flag_weights": base["flag_weights"]} if "flag_weights" in base else {}
+        # pack params belong to the pack's own kind; these two are shared by every kind
+        base = {k: base[k] for k in ("flag_weights", "user_weight") if k in base}
     params = {**base, **over}
     params.pop("kind", None)
     cls = ESTIMATORS[kind]
@@ -124,7 +124,7 @@ def _validate(pack: Pack, estimator: Estimator, controller: Controller, store: S
 
 
 def load_config(path: str | Path | None = None, **overrides: Any) -> Config:
-    """None gives the bundled psychosis pack, its defaults and all three acts. Overrides replace top-level keys."""
+    """None gives the bundled psychosis pack, its defaults, steer and rewrite. Overrides replace top-level keys."""
     raw = {} if path is None else yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     raw = {**({} if raw is None else raw), **overrides}
     if not isinstance(raw, dict):
@@ -138,7 +138,7 @@ def load_config(path: str | Path | None = None, **overrides: Any) -> Config:
     _validate(pack, estimator, controller, store)
     return Config(
         pack=pack,
-        acts=_acts(raw.get("act", [a.value for a in Act])),
+        acts=_acts(raw.get("act", ["steer", "rewrite"])),
         estimator=estimator,
         controller=controller,
         fusion=_enum(Fusion, per.get("fusion", Fusion.JUDGE_FIRST), "perception.fusion"),

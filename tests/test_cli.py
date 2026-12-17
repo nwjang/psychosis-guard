@@ -13,9 +13,10 @@ def test_check_config_prints_resolved_setup(capsys, monkeypatch):
     assert main(["check-config"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["review_status"] == "unreviewed"
-    assert out["acts"] == ["block", "rewrite", "steer"]
+    assert out["acts"] == ["rewrite", "steer"]
     assert out["auth"] is True and out["store"] == "memory"
     assert out["providers"] == {"chat": "mock", "judge": "mock", "rewriter": "mock"}
+    assert out["screen"] is None
 
 
 def test_check_config_rejects_unknown_provider(capsys, monkeypatch):

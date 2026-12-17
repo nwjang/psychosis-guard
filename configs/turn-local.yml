@@ -1,5 +1,5 @@
 # psychosis-guard preset: turn-local
 # Memoryless baseline arm: risk is the last exchange alone.
 # Everything not set here takes the defaults in config.yml.
-act: [steer, rewrite, block]
+act: [steer, rewrite]
 estimator: {kind: turn_local, flag_weights: {isolation: 0.5}}

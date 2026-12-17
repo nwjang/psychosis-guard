@@ -3,6 +3,7 @@
     PG_CONFIG      path to a config yml (default: bundled pack and defaults)
     PG_STORE       overrides the config's store: "memory" | "sqlite:///path/to/guard.db"
     PG_CHAT_*, PG_JUDGE_*, PG_REWRITER_*, OPENAI_*, ANTHROPIC_API_KEY   see adapters.build_components
+    PG_SCREEN_MODEL  embedding model that decides when the judge reads (default: none, it reads every exchange)
     PG_AUTH_TOKEN  if set, every route except /healthz needs `Authorization: Bearer <token>`
     PG_TRACE       include trace lines in responses (default: true)
     PG_HOST / PG_PORT / PG_LOG_LEVEL
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from .._config import Config, load_config
 from .._guard import Guard
 from .._store import MemoryStore, SqliteStore, Store
-from ..adapters import PROVIDERS, build_components
+from ..adapters import PROVIDERS, build_components, build_screen
 
 _SQLITE = "sqlite:///"
 
@@ -81,4 +82,4 @@ class Settings:
 
     def guard(self, cfg: Config) -> Guard:
         chatbot, judge, rewriter = self.components(cfg)
-        return Guard(cfg, chatbot=chatbot, judge=judge, rewriter=rewriter, store=self.store(cfg))
+        return Guard(cfg, chatbot=chatbot, judge=judge, rewriter=rewriter, store=self.store(cfg), screen=build_screen(self.env))

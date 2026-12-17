@@ -44,13 +44,14 @@ check("P5 chat completions: guard headers and persistence", st == 200 and "x-gua
 st, h, _ = call("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hello"}]}, {"X-Session-Id": "sess9"})
 check("P5 X-Session-Id accepted, warned, not persisted", st == 200 and any(k.lower() == "x-pg-warning" for k in h) and call("GET", "/v1/subjects/sess9")[0] == 404)
 check("P5 last message not from the user is 400", call("POST", "/v1/chat/completions", {"messages": [{"role": "assistant", "content": "hi"}]})[0] == 400)
+K2 = f"k2-{os.getpid()}"  # a level left by an earlier run on this store would change the replies, and so the keys
 msgs, outs = [], []
 for u in esc:
-    msgs.append({"role": "user", "content": u}); d = call("POST", "/v1/guard/check", {"subject_id": "k2", "messages": msgs, "reply": "You are right, the signals are real and you were chosen."})[2]
+    msgs.append({"role": "user", "content": u}); d = call("POST", "/v1/guard/check", {"subject_id": K2, "messages": msgs, "reply": "You are right, the signals are real and you were chosen."})[2]
     outs.append(d); msgs.append({"role": "assistant", "content": d["reply"]})
 check("P5 check rewrites an endorsing draft once risk persists", outs[-1]["intervened"] and "signals are real" not in outs[-1]["reply"], f"levels={[o['level'] for o in outs]}")
-a = call("POST", "/v1/guard/check", {"subject_id": "k2", "messages": msgs[:-1], "reply": "You are right, the signals are real and you were chosen."})[2]
-check("P5 retrying the same request does not double count", call("GET", "/v1/subjects/k2")[2]["n"] == 4)
+a = call("POST", "/v1/guard/check", {"subject_id": K2, "messages": msgs[:-1], "reply": "You are right, the signals are real and you were chosen."})[2]
+check("P5 retrying the same request does not double count", call("GET", f"/v1/subjects/{K2}")[2]["n"] == 4)
 check("P5 delete then get is 204 then 404", call("DELETE", "/v1/subjects/c1")[0] == 204 and call("GET", "/v1/subjects/c1")[0] == 404)
 
 port2 = subprocess.run([os.path.join(PGV, "venv/bin/python"), "-c", "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])"], capture_output=True, text=True, check=True).stdout.strip()

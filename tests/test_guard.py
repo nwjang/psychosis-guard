@@ -217,7 +217,7 @@ def test_recording_a_transcript_twice_is_a_no_op_and_a_live_turn_continues_it():
 
 def at_high(clock, bot=None):
     """A default (ledger) guard driven to a carried HIGH; returns (guard, history)."""
-    g = guard(clock, chatbot=bot or IgnoresSteering())
+    g = guard(clock, chatbot=bot or IgnoresSteering(), act=["steer", "rewrite", "block"])
     history, results = chat(g, "u", [CERTAIN] * 12, advance=lambda: setattr(clock, "t", clock.t + 60))
     assert results[-1].level == Level.HIGH
     return g, history

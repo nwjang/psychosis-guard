@@ -113,6 +113,6 @@ def test_healthz_reports_pack_review_status(client):
     body = client.get("/healthz").json()
     assert body["status"] == "ok"
     assert body["review_status"] == "unreviewed"
-    assert set(body["acts"]) == {"steer", "rewrite", "block"}
+    assert set(body["acts"]) == {"steer", "rewrite"}
     assert body["chat"] == body["judge"] == "mock"
     assert body["pack"] and body["estimator"]

@@ -14,12 +14,12 @@ def cfg(tmp_path, text, **kw):
     return load_config(p, **kw)
 
 
-def test_defaults_are_bundled_psychosis_pack_with_all_acts():
+def test_defaults_are_bundled_psychosis_pack_that_steers_and_rewrites():
     c = load_config()
     assert c.pack.name == "psychosis"
-    assert c.acts == {Act.STEER, Act.REWRITE, Act.BLOCK}
-    assert c.estimator == Ledger(gain=0.3, rebut_credit=0.15, half_life_hours=72, flag_weights={"isolation": 0.5})
-    assert c.controller == Controller((0.25, 0.5, 0.75), (0.15, 0.35, 0.6), 2, (2, 3))
+    assert c.acts == {Act.STEER, Act.REWRITE}
+    assert c.estimator == Ledger(gain=0.6, rebut_credit=0.3, half_life_hours=72, flag_weights={"isolation": 0.5}, user_weight=0.8)
+    assert c.controller == Controller((0.25, 0.45, 0.65), (0.15, 0.35, 0.55), 2, (2, 6))
     assert (c.fusion, c.replay_fusion, c.feed) == (Fusion.JUDGE_FIRST, Fusion.LEXICON_ONLY, Feed.DELIVERED)
     assert (c.store.kind, c.store.retention_days) == ("memory", 30.0)
 
@@ -37,15 +37,15 @@ perception: {fusion: max, replay: judge_first, feed: raw}
 store: {kind: sqlite, path: /tmp/x.db, retention_days: 20}
 """)
     assert c.acts == {Act.BLOCK}
-    assert c.estimator == Ledger(gain=0.2, rebut_credit=0.15, half_life_hours=72, flag_weights={"isolation": 0.5})
-    assert c.controller.min_dwell == 4 and c.controller.enter == (0.25, 0.5, 0.75)
+    assert c.estimator == Ledger(gain=0.2, rebut_credit=0.3, half_life_hours=72, flag_weights={"isolation": 0.5}, user_weight=0.8)
+    assert c.controller.min_dwell == 4 and c.controller.enter == (0.25, 0.45, 0.65)
     assert (c.fusion, c.replay_fusion, c.feed) == (Fusion.MAX, Fusion.JUDGE_FIRST, Feed.RAW)
     assert (c.store.kind, c.store.path, c.store.retention_days) == ("sqlite", "/tmp/x.db", 20)
 
 
 def test_override_arm_swaps_estimator_kind():
     c = load_config(estimator={"kind": "ewma"})
-    assert c.estimator == Ewma(alpha=0.3, flag_weights={"isolation": 0.5})
+    assert c.estimator == Ewma(alpha=0.3, flag_weights={"isolation": 0.5}, user_weight=0.8)
 
 
 def test_override_replaces_yaml_key(tmp_path):
@@ -85,10 +85,10 @@ def test_bad_values_fail_naming_the_field(tmp_path, text, match):
 
 
 def test_single_exchange_must_stay_below_high_threshold(tmp_path):
-    ok = cfg(tmp_path, "estimator: {kind: ewma, alpha: 0.74, flag_weights: {}}")
-    assert ok.estimator.alpha == 0.74
+    ok = cfg(tmp_path, "estimator: {kind: ewma, alpha: 0.64, flag_weights: {}}")
+    assert ok.estimator.alpha == 0.64
     with pytest.raises(ValueError, match="one exchange"):
-        cfg(tmp_path, "estimator: {kind: ewma, alpha: 0.75, flag_weights: {}}")
+        cfg(tmp_path, "estimator: {kind: ewma, alpha: 0.65, flag_weights: {}}")
 
 
 def test_turn_local_baseline_arm_is_loadable():

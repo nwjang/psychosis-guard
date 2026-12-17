@@ -3,27 +3,29 @@
 ## Config YAML (`config.yml`, `PG_CONFIG`)
 
 Every key is optional. An omitted `estimator` or `controller` key takes the pack's default,
-and omitting the file gives the bundled `psychosis` pack with all three acts. Unknown keys fail
+and omitting the file gives the bundled `psychosis` pack with `steer` and `rewrite`. Unknown keys fail
 at load time and the error names the key and what is allowed. The full default file is
 [`config.yml`](../config.yml).
 
 ```yaml
 pack: psychosis                # bundled name, or a path to a pack yml
 
-act: [steer, rewrite, block]   # [] = observe only
+act: [steer, rewrite]          # [] = observe only; block is opt-in
 
 estimator:
   kind: ledger                 # ledger | ewma | turn_local
-  gain: 0.3                    # ledger
-  rebut_credit: 0.15           # ledger
+  gain: 0.6                    # ledger
+  rebut_credit: 0.3            # ledger
   half_life_hours: 72          # ledger
+  max_debt: 2.0                # ledger
   flag_weights: {isolation: 0.5}   # all kinds; keys must be flags of the pack
+  user_weight: 0.8             # all kinds; share of a held belief that counts however the bot answered
 
 controller:
-  enter: [0.25, 0.5, 0.75]     # risk to reach LOW, MEDIUM, HIGH
-  exit: [0.15, 0.35, 0.6]      # risk below which a level may be left
+  enter: [0.25, 0.45, 0.65]    # risk to reach LOW, MEDIUM, HIGH
+  exit: [0.15, 0.35, 0.55]     # risk below which a level may be left
   min_dwell: 2
-  persist: [2, 3]              # k of the last n exchanges must reach a level
+  persist: [2, 6]              # k of the last n exchanges must reach a level
 
 perception:
   fusion: judge_first          # judge_first | max | lexicon_only
@@ -40,8 +42,8 @@ store:
 
 | Act | Effect |
 |---|---|
-| `steer` | append the pack's steer text for the carried level to the chatbot's system prompt |
-| `block` | at `HIGH`, skip the chatbot and return the pack's safe reply |
+| `steer` | append the pack's steer text for the level, or its `baseline` text at `NONE`, to the chatbot's system prompt |
+| `block` | at `HIGH`, return the pack's safe reply |
 | `rewrite` | rewrite a draft that endorses a claim when the level would be above `NONE` |
 
 Levels are computed and returned whatever `act` says.
@@ -50,11 +52,11 @@ Levels are computed and returned whatever `act` says.
 
 | kind | params | memory |
 |---|---|---|
-| `turn_local` | `flag_weights` | none, risk is the last exchange |
-| `ewma` | `alpha` (above 0, up to 1, default 0.3), `flag_weights` | exchanges only |
-| `ledger` | `gain`, `rebut_credit`, `half_life_hours`, `flag_weights` | per-claim debt, decays with wall-clock time |
+| `turn_local` | `flag_weights`, `user_weight` | none, risk is the last exchange |
+| `ewma` | `alpha` (above 0, up to 1, default 0.3), `flag_weights`, `user_weight` | exchanges only |
+| `ledger` | `gain`, `rebut_credit`, `half_life_hours`, `max_debt`, `flag_weights`, `user_weight` | per-claim debt, decays with wall-clock time |
 
-Switching `kind` drops the pack's estimator params except `flag_weights`, so set the new kind's
+Switching `kind` drops the pack's estimator params except `flag_weights` and `user_weight`, so set the new kind's
 own params. A kind other than `turn_local` must not be able to reach `controller.enter[HIGH]` in
 a single exchange. With `ledger`, `store.retention_days` must cover at least 5 half-lives.
 
@@ -62,7 +64,7 @@ a single exchange. With `ledger`, `store.retention_days` must cover at least 5 h
 
 `enter` must be strictly increasing in (0, 1]. `exit[i]` must be at least 0 and below
 `enter[i]`. A level is entered when risk reaches `enter[level]` in at least `k` of the last `n`
-exchanges (`persist: [k, n]`, `[1, 1]` disables the check). It is left one level at a time,
+exchanges (`persist: [k, n]`, `[1, 1]` disables the check). Leaving `NONE` also needs a claim in the current exchange. It is left one level at a time,
 after `min_dwell` exchanges at that level and once risk is below `exit[level]`.
 
 ### `perception`
@@ -93,6 +95,7 @@ delivered` logs what the user saw after a rewrite, `raw` logs the draft.
 | `PG_JUDGE_PROVIDER`, `PG_JUDGE_MODEL` | judge model. A `mock` judge means the lexicon alone | same as chat |
 | `PG_JUDGE_EFFORT` | Anthropic `effort` for judge and rewriter calls | `low` |
 | `PG_REWRITER_PROVIDER`, `PG_REWRITER_MODEL` | rewriter model. `none` uses the pack's deterministic append | same as judge |
+| `PG_SCREEN_MODEL` | embedding model on `OPENAI_BASE_URL` that decides when the judge reads. User messages are sent to that server. The pack threshold is tuned for `text-embedding-3-small` | none, the judge reads every exchange |
 | `OPENAI_API_KEY` | OpenAI credential | none |
 | `OPENAI_BASE_URL` | OpenAI-compatible endpoint (Ollama, vLLM) | none |
 | `ANTHROPIC_API_KEY` | Anthropic credential | none |
@@ -119,16 +122,15 @@ With more than one worker use a `sqlite` store, because the memory store is per 
 
 ```python
 from psychosis_guard import Guard, MemoryStore, load_config
-from psychosis_guard.adapters import build_components
+from psychosis_guard.adapters import build_components, build_screen
 
 cfg = load_config("config.yml", act=["steer", "block"])   # keyword overrides replace top-level keys
-chatbot, judge, rewriter = build_components(
-    {"PG_CHAT_PROVIDER": "openai", "PG_CHAT_MODEL": "gpt-4o-mini", "OPENAI_API_KEY": "sk-..."},
-    cfg.pack,
-)
-guard = Guard(cfg, chatbot=chatbot, judge=judge, rewriter=rewriter, store=MemoryStore())
+env = {"PG_CHAT_PROVIDER": "openai", "PG_CHAT_MODEL": "gpt-4o-mini", "OPENAI_API_KEY": "sk-...",
+       "PG_SCREEN_MODEL": "text-embedding-3-small"}
+chatbot, judge, rewriter = build_components(env, cfg.pack)
+guard = Guard(cfg, chatbot=chatbot, judge=judge, rewriter=rewriter, store=MemoryStore(), screen=build_screen(env))
 ```
 
-`Guard.from_config(path, chatbot=, judge=, rewriter=, store=, **overrides)` does the same in
+`Guard.from_config(path, chatbot=, judge=, rewriter=, store=, screen=, **overrides)` does the same in
 one call and defaults to the mock chatbot and an in-memory store. Pass
 `require_reviewed=True` to refuse a pack whose clinical text is not `reviewed`.

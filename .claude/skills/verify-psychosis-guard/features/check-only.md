@@ -12,4 +12,4 @@ Grow the history each call: append the user turn, post, append the returned `rep
 
 ## Gotchas
 - Identical messages share one key and overwrite. Sending the same body three times proves nothing about accumulation.
-- Mode A cannot apply (no chatbot call); rewrite and block can.
+- Mode A cannot apply (no chatbot call); rewrite can, and block when `act:` lists it.

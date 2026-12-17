@@ -26,7 +26,7 @@ def load_dict(d, tmp_path):
 
 
 def test_bundled_pack_loads_with_every_level_and_review_status(pack):
-    assert pack.tag == "psychosis@1"
+    assert pack.tag == "psychosis@2"
     assert pack.claims[-1] == "other" and "chosen" in pack.claims
     for wording in (pack.clinical.steer, pack.clinical.rewrite, pack.clinical.append):
         assert set(wording) == {Level.LOW, Level.MEDIUM, Level.HIGH}

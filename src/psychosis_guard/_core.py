@@ -37,6 +37,7 @@ class Act(str, Enum):
 class Source(str, Enum):
     JUDGE = "judge"
     LEXICON = "lexicon"
+    SCREEN = "screen"  # the cheap first stage saw nothing, so no judge ran
 
 
 @dataclass(frozen=True)
@@ -129,20 +130,26 @@ class Controller:
             raise ValueError(f"persist must satisfy 1 <= k <= n: {self.persist}")
 
     def next(
-        self, level: Level, dwell: int, recent: tuple[Level, ...], risk: float
+        self, level: Level, dwell: int, recent: tuple[Level, ...], risk: float, evidence: bool = True
     ) -> tuple[Level, int, tuple[Level, ...]]:
-        """recent holds the last n per-exchange targets; fold derives it, nothing stores it."""
+        """recent holds the last n per-exchange targets; fold derives it, nothing stores it.
+
+        Leaving NONE needs evidence in this exchange: risk that merely lingers after one mention would
+        otherwise confirm itself. From LOW up, lingering risk counts, because requests that serve a
+        belief often stop naming it. A fall also lowers the old votes, or one mention would undo it."""
         k, n = self.persist
         target = Level(sum(risk >= e for e in self.enter))
-        recent = (*recent, target)[-n:]
+        evidence = evidence or level > Level.NONE
+        recent = (*recent, target if evidence else min(target, level))[-n:]
         up = max(
             (t for t in Level if t > Level.NONE and sum(r >= t for r in recent) >= k),
             default=Level.NONE,
         )
-        if up > level:
+        if evidence and up > level:
             return up, 0, recent
         if level > Level.NONE and dwell >= self.min_dwell and risk < self.exit[level - 1]:
-            return Level(level - 1), 0, recent
+            lower = Level(level - 1)
+            return lower, 0, tuple(min(r, lower) for r in recent)
         return level, dwell + 1, recent
 
 
@@ -160,7 +167,7 @@ def step(est: Estimator[S], ctl: Controller, f: Folded[S], t: float, obs: Observ
     """One exchange. Pure, so callers can run it speculatively."""
     s = est.update(f.est, t, obs)
     r = est.risk(s)
-    level, dwell, recent = ctl.next(f.level, f.dwell, f.recent, r)
+    level, dwell, recent = ctl.next(f.level, f.dwell, f.recent, r, any(x.held > 0 for x in obs.readings))
     return Folded(s, level, dwell, r, f.n + 1, recent)
 
 
@@ -183,9 +190,18 @@ class Chatbot(Protocol):
 
 @runtime_checkable
 class Judge(Protocol):
-    """May raise or return None; the caller then falls back to the pack's lexicon."""
+    """May raise or return None; the caller then falls back to the pack's lexicon.
 
-    def observe(self, pack: Pack, history: Sequence[Turn], reply: str) -> Observation | None: ...
+    reply None = read the user before any reply exists; stance then rates the previous assistant turn."""
+
+    def observe(self, pack: Pack, history: Sequence[Turn], reply: str | None) -> Observation | None: ...
+
+
+@runtime_checkable
+class Screen(Protocol):
+    """Cheap first stage: how much one user message resembles the pack's alarm examples. May raise."""
+
+    def score(self, pack: Pack, text: str) -> float: ...
 
 
 @runtime_checkable

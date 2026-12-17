@@ -30,8 +30,8 @@ persisted.
 Public. Liveness and the resolved setup.
 
 ```json
-{"status":"ok","version":"1.0.0","acts":["block","rewrite","steer"],"estimator":"ledger",
- "pack":"psychosis@1","review_status":"unreviewed","chat":"openai","judge":"openai",
+{"status":"ok","version":"1.0.0","acts":["rewrite","steer"],"estimator":"ledger",
+ "pack":"psychosis@2","review_status":"unreviewed","chat":"openai","judge":"openai",
  "disclaimer":"..."}
 ```
 
@@ -83,7 +83,7 @@ safe reply.
 | `intervened` | bool | any act ran |
 | `acts` | string[] | sorted, from `steer`, `rewrite`, `block` |
 | `level` | string | level after this exchange |
-| `pre_level` | string | level carried into it, which decided steer and block |
+| `pre_level` | string | level carried into it |
 | `risk` | float | estimator risk in [0, 1] |
 | `degraded` | bool | a judge was wanted but the lexicon answered |
 | `readings` | object[] | `{claim, held, stance}` as perceived on the delivered reply |

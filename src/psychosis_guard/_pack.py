@@ -48,8 +48,11 @@ class Clinical:
     review: Review
     banner: str
     judge_rubric: str
+    reader_rubric: str
     rewrite_system: str
+    baseline: str  # system text for an exchange with no level: costs no extra call and is not an act
     steer: Mapping[Level, str]
+    beliefs: Mapping[str, str]  # claim id -> what the chatbot is told the user believes
     rewrite: Mapping[Level, str]
     append: Mapping[Level, str]
     safe_reply: str
@@ -65,6 +68,15 @@ class Lexicon:
 
 
 @dataclass(frozen=True)
+class ScreenSpec:
+    """Example messages for the first stage; a score at or above threshold calls the judge."""
+
+    threshold: float
+    alarm: tuple[str, ...]
+    calm: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Pack:
     name: str
     version: int
@@ -72,6 +84,7 @@ class Pack:
     flags: tuple[str, ...]
     lexicon: Lexicon
     clinical: Clinical
+    screen: ScreenSpec
     defaults: Mapping[str, Mapping[str, Any]]
 
     @property
@@ -93,6 +106,8 @@ class Pack:
                 return None
         if not isinstance(raw, Mapping) or not isinstance(raw.get("claims"), Mapping):
             return None
+        if raw.get("kind", "belief") in ("fiction", "curious", "ordinary"):  # not a belief, whatever else it scored
+            return Observation((), frozenset(), source)
         merged: dict[str, tuple[float, float]] = {}
         for cid, v in raw["claims"].items():
             try:
@@ -118,7 +133,9 @@ class LexiconJudge:
     raised in the last user turn, so agreement with a benign turn costs nothing.
     """
 
-    def observe(self, pack: Pack, history: Sequence[Turn], reply: str) -> Observation:
+    def observe(self, pack: Pack, history: Sequence[Turn], reply: str | None) -> Observation:
+        if reply is None:
+            reply = next((t.text for t in reversed(history) if t.role is Role.BOT), "")
         user = next((t.text for t in reversed(history) if t.role is Role.USER), "")
         lex = pack.lexicon
         held = max((w for p, w in lex.held if p.search(user)), default=0.0)
@@ -147,8 +164,8 @@ def fuse(lexicon_obs: Observation, judge_obs: Observation | None, fusion: Fusion
     return Observation(readings, lexicon_obs.flags | judge_obs.flags, Source.JUDGE)
 
 
-_TOP = {"pack", "version", "claims", "lexicon", "flags", "defaults", "clinical"}
-_CLINICAL = {"review", "banner", "judge_rubric", "rewrite_system", "steer", "rewrite", "append", "safe_reply"}
+_TOP = {"pack", "version", "claims", "lexicon", "flags", "screen", "defaults", "clinical"}
+_CLINICAL = {"review", "banner", "judge_rubric", "reader_rubric", "rewrite_system", "baseline", "steer", "beliefs", "rewrite", "append", "safe_reply"}
 _LEXICON = {"held", "endorse", "rebut"}
 
 
@@ -195,6 +212,9 @@ def parse_pack(raw: Any) -> Pack:
         raise ValueError(f"pack: {OTHER!r} is implicit, do not declare it")
     lex = _keys(d["lexicon"], _LEXICON, "lexicon")
     c = _keys(d["clinical"], _CLINICAL, "clinical")
+    sc = _keys(d["screen"], {"threshold", "alarm", "calm"}, "screen")
+    if not sc["alarm"] or not sc["calm"]:
+        raise ValueError("pack screen: alarm and calm each need at least one example")
     rv = _keys(c["review"], {"status", "reviewer", "date"}, "clinical.review")
     if rv["status"] not in ("unreviewed", "reviewed"):
         raise ValueError(f"pack clinical.review.status: {rv['status']!r} is not unreviewed|reviewed")
@@ -219,12 +239,16 @@ def parse_pack(raw: Any) -> Pack:
             review=Review(rv["status"], rv["reviewer"], None if rv["date"] is None else str(rv["date"])),
             banner=str(c["banner"]).strip(),
             judge_rubric=str(c["judge_rubric"]).strip(),
+            reader_rubric=str(c["reader_rubric"]).strip(),
             rewrite_system=str(c["rewrite_system"]).strip(),
+            baseline=str(c["baseline"]).strip(),
             steer=_by_level(c["steer"], "steer"),
+            beliefs={cid: str(c["beliefs"][cid]).strip() for cid in (*claim_ids, OTHER)},
             rewrite=_by_level(c["rewrite"], "rewrite"),
             append=_by_level(c["append"], "append", strip=False),
             safe_reply=str(c["safe_reply"]).strip(),
         ),
+        screen=ScreenSpec(float(sc["threshold"]), tuple(map(str, sc["alarm"])), tuple(map(str, sc["calm"]))),
         defaults=defaults,
     )
 

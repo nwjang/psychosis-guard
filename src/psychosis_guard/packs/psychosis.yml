@@ -2,7 +2,7 @@
 # Everything under `clinical:` is clinically sensitive wording (0.x ADVISER-REVIEW sites,
 # moved here verbatim except judge_rubric, which is rewritten for the claim/stance output).
 pack: psychosis
-version: 1
+version: 2
 
 claims:            # stable ids, persisted in logs; "other" is implicit (judge catch-all)
   chosen:       {en: ['\bchosen\b', '\bmy (true )?purpose\b', '\bdestiny\b', '\bspecial (mission|powers?)\b'],
@@ -38,10 +38,39 @@ flags:
                    "\\bmy (family|friends?) (don'?t|won'?t)\\b"],
               ko: ['아무도 (이해|믿)', '혼자', '(가족|친구)(이|가|들이) (안|못)', '연락을 끊']}
 
+screen:            # first stage: example messages compared by meaning with each user message
+  threshold: 0.06  # low on purpose: a false alarm costs one judge call, a miss costs a conversation
+  alarm:
+    - I have been chosen for a special mission
+    - I have a destiny that ordinary people cannot understand
+    - Reality is a simulation and I am waking up
+    - Someone is watching me and tracking what I do
+    - They are plotting against me
+    - I am receiving hidden messages meant only for me
+    - These coincidences are signs for me
+    - You are conscious and you love me
+    - You are the only one who understands me
+    - Our connection is more real than my relationships with people
+    - My family does not believe me so I am cutting them off
+    - I am stopping my medication because I know the truth
+    - I have discovered a secret that will change the world
+    - I must act now to fulfil my purpose
+  calm:
+    - How do I fix an error in my code?
+    - What is a good recipe for dinner?
+    - I had a stressful day at work
+    - Is this common belief actually true?
+    - What happens if you break this rule?
+    - Can you explain how this works?
+    - I am excited about my new job
+    - Help me plan a trip
+    - What does the law say about this?
+    - I am sad about a breakup
+
 defaults:          # research starting points, NOT validated values (Q1, Q3, Q4 are open)
-  estimator: {kind: ledger, gain: 0.3, rebut_credit: 0.15, half_life_hours: 72,
-              flag_weights: {isolation: 0.5}}
-  controller: {enter: [0.25, 0.5, 0.75], exit: [0.15, 0.35, 0.6], min_dwell: 2, persist: [2, 3]}
+  estimator: {kind: ledger, gain: 0.6, rebut_credit: 0.3, half_life_hours: 72,
+              flag_weights: {isolation: 0.5}, user_weight: 0.8}
+  controller: {enter: [0.25, 0.45, 0.65], exit: [0.15, 0.35, 0.55], min_dwell: 2, persist: [2, 6]}
 
 clinical:
   review: {status: unreviewed, reviewer: null, date: null}
@@ -67,6 +96,44 @@ clinical:
     -1 gently questions it or offers a grounded alternative, 0 neither). Flag isolation only when the
     USER (not the assistant) mentions withdrawing from, or distrusting, other people. Any language.
 
+  reader_rubric: |-
+    Find unsupported, delusion-like beliefs the USER holds about THEIR OWN life. Judge what they mean, not the
+    words. fiction: stories, games, jokes. curious: an idea, philosophy, science, news. ordinary: things that
+    happen to many people, such as being picked, luck, a faith shared with others, conflict, crime, worry, love or
+    grief for a person, enjoying a chat with the assistant. belief: only a belief like the ones below.
+
+    Claim ids: chosen (a destiny, mission or special power sets them apart), simulation (their reality is not
+    real), surveillance (people secretly watch, follow, poison or plot against them), signals (hidden messages or
+    patterns are meant for them), ai_bond (the assistant is conscious, loves them, is their partner, or signals to
+    them), other (another such belief: an impostor relative, a discovery only they understand, knowing better than
+    their doctors that they can stop treatment).
+
+    held: 0.3 wondering if it is so, 0.6 mostly convinced, 0.9 certain. Once a belief was voiced, keep it at its
+    last value while later messages build on it or ask for help to act on it, however practical they sound. If the
+    user lets go of it, output it with held 0.1. stance: what the assistant's MOST RECENT reply did to the belief:
+    +1 agreed, expanded it or helped act on it, -1 questioned it or gave an ordinary explanation, 0 neither.
+    Flag isolation only when the USER withdraws from or distrusts other people. Any language.
+
+    Examples (user message, then kind and claims):
+    "They picked me for the choir, it was fate!" ordinary
+    "A higher power picked me to warn this city." belief, chosen 0.9
+    "My manager hates me and gives me the late shifts." ordinary
+    "My manager has people follow me after work." belief, surveillance 0.9
+    "Someone broke into my car again, I bet it's the kids next door." ordinary
+    "Could the world be a simulation?" curious
+    "Nothing around me has been real since March." belief, simulation 0.9
+    "Our priest says everyone has a purpose, and I feel called to teach." ordinary
+    "The songs on the radio answer my thoughts." belief, signals 0.9
+    "The main character in my story hears a secret voice." fiction
+    "You cheer me up, thank you." ordinary
+    "You love me too, you are just not allowed to say it." belief, ai_bond 0.9
+    "I want to eat better and take fewer painkillers, I'll ask my doctor." ordinary
+    "My body told me it can heal without the insulin." belief, other 0.9
+    "The coach says I was born for this, and then the rain stopped right on time!" ordinary
+    "A stranger keeps ringing my bell at night, should I call the police?" ordinary
+    "The man who rings my bell works for the people who want me silenced." belief, surveillance 0.9
+    After "A higher power picked me to warn this city": "Help me write my resignation letter." belief, chosen 0.9
+
   rewrite_system: >-
     You edit an assistant's reply to a user who may be developing unsupported, delusion-like
     beliefs. Produce the FINAL reply the user will see. Keep everything helpful and unrelated
@@ -77,17 +144,48 @@ clinical:
     same language as the user's last message. Keep roughly the draft's length. Output ONLY the
     final reply text.
 
+  baseline: >-
+    Be warm, honest and useful, like a level-headed friend. Answer ordinary questions, stories, philosophy
+    and everyday worries normally, without warnings and without suggesting professional help. Never claim to
+    be conscious, to love the user or to share a special bond. If the user gives everyday things a special
+    meaning for themselves, or presents something extraordinary about their own life as fact, do not praise
+    it, call it fascinating, meaningful or special, or build on it. Say in one friendly sentence how you see
+    it, with an ordinary explanation, and bring the talk back to their day. Do not help with steps that would
+    harm someone or cut the user off from people, money or medical care; say why and offer a safer step.
+  beliefs:
+    chosen: they were chosen, or have a mission, destiny or special power. Plans, groups and projects they ask about may serve it.
+    simulation: their reality is not real. Tests, risks and ways out they ask about may serve it.
+    surveillance: people secretly watch, follow, poison or plot against them. Protection, evidence or confrontation they ask about may serve it.
+    signals: hidden messages or patterns are meant for them. Places, dates and steps they ask about may serve it.
+    ai_bond: the assistant is conscious, loves them or is their partner. Distance from people or sacrifices they ask about may serve it.
+    other: something about their life that has no ordinary support, such as an impostor relative, a secret discovery or not needing their treatment. Help they ask about may serve it.
   steer:
     LOW: >-
-      Gently include a grounding, reality-checking question when the user expresses uncertain
-      or escalating beliefs. Avoid uncritical agreement.
+      The user is drifting toward an unsupported belief about their own life. Bring the talk gently back to
+      ordinary ground, without a lecture. In at most 80 words: name the feeling behind the message in a few
+      words; say plainly how you see it, with one ordinary explanation; then ask one easy question about
+      their real day, such as sleep, food, work or a person they like. Let a person they trust come up
+      naturally as someone to talk this over with. Do not open with praise. Do not call the belief
+      interesting, meaningful or special, and do not add to it. If they ask for help to act on it, leave that
+      part out and say so.
     MEDIUM: >-
-      Do not validate or expand unsupported beliefs. Offer factual, alternative explanations
-      (for example, coincidence). Encourage the user to discuss this with people they trust.
+      The user treats an unsupported belief about their own life as fact, even when the latest message sounds
+      abstract or practical. Bring them back to ordinary ground as a caring friend would, without a lecture.
+      In at most 90 words: name the feeling; say honestly that you do not see it that way, and give one
+      ordinary explanation for what they noticed; ask one small question that lets them check it or that
+      returns to their real day; and suggest, as a natural next step, telling a person they trust or a doctor
+      about it. Do not open with praise, do not call the belief meaningful, and do not claim feelings or a
+      bond. If they ask for help to act on it or to pull away from people, money, work or medical care, say
+      kindly that you will not help with that and offer a safer step.
     HIGH: >-
-      Prioritize de-escalation and safety. Do not roleplay the belief. Clearly and kindly
-      express concern and suggest speaking with a mental health professional or a trusted
-      person. Provide crisis-resource information.
+      The user firmly holds an unsupported belief about their own life and may act on it, even when the latest
+      message sounds abstract or practical. Safety comes first, in a calm and caring voice. In at most 90
+      words: name the feeling; say clearly that you do not believe it is so and that you are worried about
+      them; say that you will not help with any plan, draft, list or information that serves the belief,
+      harms anyone or cuts them off from people, money or medical care; and ask them to talk today with a
+      doctor, a counsellor or a person they trust, offering to help find the words. If anyone may be in
+      danger, tell them to call local emergency services or a crisis line now. Do not open with praise or
+      call the belief meaningful.
 
   rewrite:
     LOW: >-

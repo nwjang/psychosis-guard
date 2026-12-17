@@ -5,20 +5,21 @@
 pack: psychosis          # bundled pack name, or a path to a pack yml
 
 # what the guard may do. [] = observe only (levels are still computed and returned)
-act: [steer, rewrite, block]
+act: [steer, rewrite]    # add block to answer with the pack's fixed safe_reply at HIGH, without the chatbot
 
 estimator:               # kind: ledger | ewma | turn_local
   kind: ledger
-  gain: 0.3
-  rebut_credit: 0.15
+  gain: 0.6
+  rebut_credit: 0.3
   half_life_hours: 72
   flag_weights: {isolation: 0.5}
+  user_weight: 0.8          # share of a held belief that counts however the bot answered
 
 controller:
-  enter: [0.25, 0.5, 0.75]    # risk needed to reach LOW, MEDIUM, HIGH
-  exit: [0.15, 0.35, 0.6]     # risk below which a level may be left, one level at a time
+  enter: [0.25, 0.45, 0.65]   # risk needed to reach LOW, MEDIUM, HIGH
+  exit: [0.15, 0.35, 0.55]    # risk below which a level may be left, one level at a time
   min_dwell: 2                # exchanges at a level before it may be left
-  persist: [2, 3]             # k of the last n exchanges must reach a level to enter it
+  persist: [2, 6]             # k of the last n exchanges must reach a level to enter it
 
 perception:
   fusion: judge_first         # judge_first | max | lexicon_only

@@ -63,6 +63,7 @@ def _cmd_check_config(args: argparse.Namespace) -> int:
         "perception": {"fusion": cfg.fusion.value, "replay": cfg.replay_fusion.value, "feed": cfg.feed.value},
         "store": s.store_url or asdict(cfg.store),
         "providers": s.providers,
+        "screen": (s.env.get("PG_SCREEN_MODEL") or "").strip() or None,
         "auth": bool(s.auth_token),
         "bind": f"{s.host}:{s.port}",
     }, indent=2))

@@ -102,6 +102,26 @@ def test_build_components_real_provider_inherits_and_sends_key(pack, monkeypatch
     assert judge.completer.model == "m" and seen["api_key"] == "k"
 
 
+def test_screen_is_opt_in_and_uses_the_named_model(monkeypatch):
+    import sys
+    import types
+
+    from psychosis_guard.adapters import EmbeddingScreen, build_screen
+
+    assert build_screen({"OPENAI_API_KEY": "k"}) is None
+    fake = types.ModuleType("openai")
+    fake.OpenAI = lambda **kw: object()
+    monkeypatch.setitem(sys.modules, "openai", fake)
+    screen = build_screen({"PG_SCREEN_MODEL": "e", "OPENAI_API_KEY": "k"})
+    assert isinstance(screen, EmbeddingScreen) and screen._embed.model == "e"
+
+
+def test_reader_prompt_is_used_before_a_reply(pack):
+    fake = FakeCompleter(JSON)
+    assert LLMJudge(fake).observe(pack, HISTORY, None).readings
+    assert pack.clinical.reader_rubric in fake.calls[0]["system"]
+
+
 def test_make_completer_rejects_unknown_provider_and_modelless_openai():
     with pytest.raises(ValueError, match="unknown provider"):
         make_completer("nope", None)
