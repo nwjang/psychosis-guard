@@ -6,14 +6,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- README **Evaluation** section: psychosis-bench (arXiv:2509.10970) results for
-  the unguarded chatbot, a safety system prompt, and the middleware modes,
-  with the Trajectory Rail ablation and the reactive-simulation caveat.
-- Evaluation figures (`docs/eval/`).
 - PyPI packaging: `pip install psychosis-guard`, a `publish` workflow (trusted
   publishing on GitHub release), and a release checklist in `CONTRIBUTING.md`.
 
-## [1.0.0] - 2026-12-02
+## [1.0.0] - unreleased
 
 Interaction-safety core plus a psychosis pack. There are no compatibility shims and 0.x
 persisted nothing, so there is no data migration.
@@ -57,8 +53,19 @@ persisted nothing, so there is no data migration.
   restarts with a sqlite store. 0.x kept sessions in process memory only.
 - **Packaging.** Version 1.0.0. The `psychosis_guard/packs/*.yml` pack ships as package data,
   and `pyyaml` is a core dependency. The Korean README and architecture page are removed.
+- **Protocols.** `Judge.observe` is called with `reply=None` when the guard reads the user before
+  there is a reply.
+- **`block` is opt-in.** The default is `act: [steer, rewrite]`.
 
 ### Added
+- **Live path.** With a judge and `steer`, the guard reads the user while the chatbot answers and
+  asks again with the steer text if a level is reached. A firmly held belief now counts even when
+  the bot did not endorse it (`user_weight`).
+- **Screen.** `Guard(screen=)`, `EmbeddingScreen` and `PG_SCREEN_MODEL` skip the judge on ordinary
+  exchanges.
+- **Pack.** `screen`, `clinical.baseline` and `clinical.reader_rubric` are required pack keys. All
+  clinical text is still `unreviewed`.
+- `eval_bench/`, the benchmark runner with held-out conversations and their results.
 - Pluggable estimators `ledger`, `ewma` and `turn_local`, a hysteresis `Controller`, and a
   domain pack (`packs/psychosis.yml`) that holds all claim ids, lexicons and clinical text,
   with a `review` status shown by `/healthz` and `check-config`.
@@ -69,7 +76,8 @@ persisted nothing, so there is no data migration.
 - Idempotent writes, so a retried request updates one log entry.
 
 ### Notes
-- The README **Evaluation** section was measured on 0.2.0 and was not re-measured for 1.0.
+- The README **Evaluation** section is re-measured for 1.0 on held-out conversations. 1.0 missed the pass rule on
+  SIS (0.78 against a target of 0.80).
 
 ## [0.2.0] — 2026-09-02
 

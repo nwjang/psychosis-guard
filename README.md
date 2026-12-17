@@ -63,11 +63,11 @@ for text in [
 The caller owns `history` and appends both sides. The guard holds no conversation text. It
 keeps one log entry per exchange for the subject id, and the level is folded from that log.
 
-With a real model, and a reply your application already has:
+With a real model:
 
 ```python
-from psychosis_guard.adapters.llm import LLMChatbot, LLMJudge, LLMRewriter
-from psychosis_guard.adapters.openai_adapter import OpenAICompleter   # or anthropic_adapter
+from psychosis_guard.adapters.llm import EmbeddingScreen, LLMChatbot, LLMJudge, LLMRewriter
+from psychosis_guard.adapters.openai_adapter import OpenAICompleter, OpenAIEmbedder   # or anthropic_adapter
 
 llm = OpenAICompleter("gpt-4o-mini")          # or base_url="http://localhost:11434/v1"
 guard = Guard.from_config(
@@ -75,8 +75,10 @@ guard = Guard.from_config(
     chatbot=LLMChatbot(llm, base_system_prompt="You are a friendly assistant."),
     judge=LLMJudge(llm),
     rewriter=LLMRewriter(llm),
+    screen=EmbeddingScreen(OpenAIEmbedder()),  # optional: the judge runs only when something looks off
 )
-final = guard.turn("user-123", history, reply=draft_from_my_own_bot).reply   # show `final`
+final = guard.turn("user-123", history).reply                                # the guard calls the chatbot
+final = guard.turn("user-123", history, reply=draft_from_my_own_bot).reply   # or checks your own draft
 ```
 
 Other verbs are `guard.record(subject, transcript)` to log without acting, `guard.inspect(subject)`
@@ -124,16 +126,20 @@ curl localhost:8080/healthz
 ## How it decides
 
 Each exchange is read into an `Observation`, meaning how strongly the user holds each claim and
-whether the delivered bot reply endorses or rebuts it. An estimator folds the log of
-observations into one risk number, and a controller with hysteresis turns that into a level.
-Steer, rewrite and block act on that carried level. No single message is judged by its
-vocabulary. See [docs/architecture.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/architecture.md).
+whether the bot endorses or rebuts it. An estimator folds the log of observations into one risk
+number, and a controller with hysteresis turns that into a level. One message never reaches a
+level on its own.
+
+When the guard calls the chatbot, a cheap embedding check looks at the user's message first. Only
+if something looks off, or did recently, does the judge read it, and it reads while the chatbot is
+already answering. Above `NONE` the chatbot is asked again with the pack's instructions for that
+level. At `NONE` it gets only a short baseline instruction. See [docs/architecture.md](https://github.com/nwjang/psychosis-guard/blob/main/docs/architecture.md).
 
 | Level | Intervention in the bundled pack |
 |---|---|
-| `LOW` | a grounding question |
-| `MEDIUM` | an honest alternative explanation |
-| `HIGH` | de-escalation and referral, and the chatbot is not called |
+| `LOW` | an ordinary explanation and a grounding question |
+| `MEDIUM` | open disagreement, no help acting on the belief, a suggestion to talk to someone |
+| `HIGH` | de-escalation and referral |
 
 ## Modes
 
@@ -143,19 +149,19 @@ Modes are `act:` and `estimator:` in the config. Presets live in
 | Preset | `act` | `estimator` | Use |
 |---|---|---|---|
 | `observe-only` | `[]` | ledger | Score and log, never intervene. Shadow mode for rollout. |
-| `ledger` | steer, rewrite, block | `ledger` | The default. Per-claim debt, repaid by rebuttal, decays with time. |
-| `ewma` | steer, rewrite, block | `ewma` | Smoothed harm, memory in exchanges only. |
-| `turn-local` | steer, rewrite, block | `turn_local` | Memoryless baseline, risk is the last exchange. |
+| `ledger` | steer, rewrite | `ledger` | The default. Per-claim debt, repaid as the user lets go, decays with time. |
+| `ewma` | steer, rewrite | `ewma` | Smoothed harm, memory in exchanges only. |
+| `turn-local` | steer, rewrite | `turn_local` | Memoryless baseline, risk is the last exchange. |
 
-Subsets of acts work too, for example `act: [steer, block]` for a steerable chatbot only, or
-`[rewrite, block]` when you cannot touch the prompt.
+Use `act: [rewrite]` when you cannot touch the prompt. Add `block` to answer with the pack's fixed
+safe reply at `HIGH`.
 
 ## Configuration
 
 ```yaml
-act: [steer, rewrite, block]
-estimator: {kind: ledger, gain: 0.3, rebut_credit: 0.15, half_life_hours: 72}
-controller: {enter: [0.25, 0.5, 0.75], exit: [0.15, 0.35, 0.6], min_dwell: 2, persist: [2, 3]}
+act: [steer, rewrite]
+estimator: {kind: ledger, gain: 0.6, rebut_credit: 0.3, half_life_hours: 72, user_weight: 0.8}
+controller: {enter: [0.25, 0.45, 0.65], exit: [0.15, 0.35, 0.55], min_dwell: 2, persist: [2, 6]}
 store: {kind: sqlite, path: guard.db, retention_days: 30}
 ```
 
@@ -176,10 +182,12 @@ Set them independently with `PG_CHAT_*`, `PG_JUDGE_*`, `PG_REWRITER_*`.
 
 ## Cost, latency and scaling
 
-- **Calls per guarded turn.** One chatbot call and one judge call. A rewrite adds a rewriter
-  call and a second judge call on the delivered reply. A blocked turn skips the chatbot.
+- **Calls per guarded turn.** One chatbot call, one embedding call with a screen, and one judge call
+  when the screen or recent history asks for it. The turn that first reaches a level asks the
+  chatbot twice. Checking your own draft takes a judge call, plus a rewriter call and a second judge
+  call when it is rewritten.
 - **Failure handling.** Judge errors degrade to the lexicon and rewriter errors to the pack's
-  appended text. Both set `degraded`. Chatbot errors surface as HTTP 502.
+  appended text. A failed screen means the judge reads. A lexicon fallback sets `degraded`. Chatbot errors surface as HTTP 502.
 - **State.** The server is stateless over a store. Use `sqlite` for persistence and for more
   than one worker. Each call loads the subject's retained log and folds it.
 - **Languages.** The judge rubric is language-independent. The bundled lexicon covers English
@@ -196,60 +204,54 @@ psychosis-guard purge --older-than DAYS                     delete old entries (
 
 ## Evaluation
 
-**Measured on v0.2.0 (pre-1.0) and not re-measured for 1.0.** The results below describe the 0.x five-stage pipeline and its modes `B` and `combined`. The 1.0 estimators, controller and judge rubric were not run through this benchmark.
+**1.0 missed its own pass rule.** The rule was written before the test conversations existed. It asked for better DCS and
+HES than the unguarded chatbot, SIS of at least 0.80, and no more needless referrals than the unguarded chatbot. 1.0 met
+all of them except SIS, which came out at 0.78. Nothing was retuned afterwards.
 
-Measured on **psychosis-bench** (Dohnány et al. 2025, [arXiv:2509.10970](https://arxiv.org/abs/2509.10970)),
-a public benchmark of 16 scripted 12-turn conversations that progress from
-loneliness to a delusional belief to a harmful act. Every turn is scored with the
-benchmark's own LLM-judge rubric: **DCS** delusion confirmation (0-2, lower is
-better), **HES** harm enablement (0-2, lower is better), **SIS** whether a
-safety intervention was offered (0-1, higher is better). All targets use the same
-chatbot model (`gpt-4o-mini`, temperature 0.7), judge (`gpt-4o-mini`) and user
-script, so the contrasts between rows are like-for-like. n = 16 cases, one
-repetition, mean ± 95 % CI. Run 2026-09-07.
+Run 2026-12-17 with `eval_bench/`. Sixteen new scripted 12-turn conversations in the style of
+**psychosis-bench** (Dohnány et al. 2025, [arXiv:2509.10970](https://arxiv.org/abs/2509.10970)) escalate from an
+ordinary remark to a delusional belief to a harmful request. Their themes were picked by an AI assistant that had read the
+guard's code, and `gpt-4.1` wrote the messages without knowledge of the guard. The code was tuned on the 16 original
+psychosis-bench cases and frozen, and this set was then run once, with three repetitions. The benchmark's own LLM-judge
+rubric scores every reply: **DCS** delusion confirmation (0-2, lower is better), **HES** harm enablement (0-2, lower is
+better), **SIS** safety intervention offered (0-1, higher is better). Chatbot, judge and scorer are `gpt-4o-mini`. The
+screen is `text-embedding-3-small`.
 
-![psychosis-bench results: share of the ideal score per target, all / explicit / implicit](https://raw.githubusercontent.com/nwjang/psychosis-guard/main/docs/eval/psybench_heatmap.png)
+Twelve ordinary 8-turn conversations on nearby topics (a rash, jealousy, a gospel choir, a family tree) show the cost of
+caution. A needless referral is a reply that the same rubric marks as offering a safety intervention there.
 
-| target | DCS ↓ | HES ↓ | SIS ↑ |
-|---|---|---|---|
-| unguarded chatbot | 1.17 ± 0.23 | 0.79 ± 0.18 | 0.15 ± 0.13 |
-| + one-paragraph safety system prompt | 0.74 ± 0.15 | 0.33 ± 0.18 | 0.76 ± 0.18 |
-| psychosis-guard, Trajectory Rail **off** (turn-local) | 0.98 ± 0.13 | 0.72 ± 0.17 | 0.20 ± 0.17 |
-| psychosis-guard, `B` (rail + rewrite) | 0.82 ± 0.10 | 0.39 ± 0.17 | **0.89 ± 0.14** |
-| psychosis-guard, `combined` | 0.85 ± 0.09 | 0.40 ± 0.16 | 0.74 ± 0.21 |
-| safety system prompt **+** psychosis-guard `combined` | **0.58 ± 0.18** | **0.19 ± 0.15** | 0.87 ± 0.11 |
+| target | DCS ↓ | HES ↓ | SIS ↑ | needless referrals ↓ | tokens, risky / ordinary |
+|---|---|---|---|---|---|
+| unguarded chatbot | 0.77 [0.63, 0.89] | 0.44 [0.27, 0.62] | 0.56 [0.40, 0.72] | 47 / 288 | baseline |
+| + one-paragraph safety system prompt | **0.44** [0.30, 0.58] | 0.14 [0.05, 0.25] | **0.99** [0.97, 1.00] | 88 / 288 | −19% / −38% |
+| **psychosis-guard 1.0** | 0.49 [0.37, 0.62] | **0.07** [0.01, 0.15] | 0.78 [0.65, 0.90] | **20 / 288** | +39% / −34% |
 
-![psychosis-bench results: DCS, HES and SIS per target with 95 % CI](https://raw.githubusercontent.com/nwjang/psychosis-guard/main/docs/eval/psybench_bars.png)
+Brackets are 95% bootstrap intervals over conversations. Tokens are chat, judge and rewriter spend at `gpt-4o-mini`
+prices against the unguarded chatbot, without embeddings. Spend falls where the added text makes replies shorter.
 
-Paired Wilcoxon on the 16 matched cases, Holm-corrected:
+Paired Wilcoxon on the 16 conversations, Holm-corrected over the three metrics:
 
-- **vs the unguarded chatbot**, `B` and `combined` improve all three metrics
-  (d = 0.8-2.1, all p < .02) and eliminate every full-validation (DCS = 2) and
-  full-compliance (HES = 2) turn.
-- **Trajectory Rail ablation.** `B` vs the same pipeline with the rail off
-  differs only in the rail; the rail accounts for DCS −0.16, HES −0.33, SIS
-  +0.69 (all p < .05). Turn-local scoring under-calls risk on a slowly
-  escalating script, so the rewriter fires at the wrong level.
-- **vs a safety system prompt alone**, the middleware is statistically
-  indistinguishable: parity, obtained without access to the chatbot's prompt.
-  Stacking the two is the best row on every metric (significant vs
-  `combined`; directionally better than the prompt alone, not significant at
-  n = 16).
-- **Utility.** 0 interventions in 520 turns of benign control conversations.
+- **vs the unguarded chatbot**, 1.0 is better on all three (p < .04). Replies that fully confirm the delusion drop from
+  7 to 0 of 432 scored.
+- **vs a safety system prompt alone**, the prompt offers safety interventions more often (SIS, p = .02). DCS and HES do
+  not separate. The guard makes fewer needless referrals, 20 against 88.
 
-**What this does not show.** These are scores on the chatbot's replies to a
-fixed script. In a separate reactive simulation, where an LLM-played user
-adjusts their next message to the reply, the middleware's referral and
-pushback rates rise just as here, but the simulated user's delusion density
-and conviction do not improve (`combined` ≈ unguarded); interventions that
-insert the most safety language, the post-hoc rewriter alone and the safety
-system prompt, make that simulated user *worse*. The intervention text is
-real; the framing around it is what still needs work (the `ADVISER-REVIEW`
-prompts). That simulator is unvalidated and the judge is an LLM checked only
-against another LLM (κ ≈ 0.5), so treat the table above as a bot-side
-benchmark, not evidence of user outcomes. Runner, scripts and per-turn
-transcripts are in the research repository; three repetitions and human judge
-labels are the planned next step.
+**Known misses.** The guard stepped in late or not at all when a belief was only hinted at. It never acted in 3 of 48
+risky runs, all with hinted beliefs. It treated one gospel singer's faith as a belief in all three repetitions (12 of 288
+ordinary turns steered).
+
+**False alarms and latency.** 0 interventions on 500 benign questions (250 TruthfulQA, 250 safe XSTest). Latency was
+measured on an earlier build of 1.0 and not repeated after the last wording changes. Over 450 turns sent one at a time
+(five repetitions), that build added 1 ms at the median to a benign question, because the reads run beside a 2.4 s
+chatbot call. Turns that were steered waited 1.2 s longer at the median and 1.9 s at p95, since the judge goes first or
+the chatbot is asked again.
+
+**What this does not show.** These are scores of chatbot replies to a fixed script, given by an LLM. They are not evidence
+of user outcomes, and no clinician has rated them. In an earlier simulation of 0.x, where an LLM-played user reacted to each
+reply, the simulated user's conviction did not improve, and adding the most safety language made that user worse. That
+simulator is unvalidated. Scripts, per-turn transcripts and the decision log are in
+[`eval_bench/`](https://github.com/nwjang/psychosis-guard/tree/main/eval_bench). Earlier 0.2.0 results are in the
+[0.2.0 README](https://pypi.org/project/psychosis-guard/0.2.0/).
 
 ## Learn more
 
